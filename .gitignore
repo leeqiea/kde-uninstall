@@ -9,8 +9,8 @@ build.ninja
 compile_commands.json
 
 # Local IDE files
-/.idea/
-/.vscode/
+.idea/
+.vscode/
 
 # Generated binaries
 /main

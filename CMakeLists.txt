@@ -17,18 +17,18 @@ file(READ gnome/metadata.json GNOME_METADATA)
 configure_file(gnome/extension_assets.h.in gnome_extension_assets.h @ONLY)
 
 set(REMOVAL_SOURCES
-    tests/src/command.cpp
-    tests/src/desktop_file.cpp
-    tests/src/package_manager.cpp
-    tests/src/paths.cpp
-    tests/src/string_utils.cpp
+        src/command.cpp
+        src/desktop_file.cpp
+        src/package_manager.cpp
+        src/paths.cpp
+        src/string_utils.cpp
 )
 
 add_executable(kde-uninstall
     main.cpp
-    tests/src/app.cpp
-    tests/src/integration.cpp
-    tests/src/ui.cpp
+        src/app.cpp
+        src/integration.cpp
+        src/ui.cpp
     ${REMOVAL_SOURCES}
 )
 
