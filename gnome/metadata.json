@@ -1,0 +1,6 @@
+{
+  "uuid": "kde-uninstall@local",
+  "name": "gnome-uninstall",
+  "description": "在应用右键菜单中添加卸载选项。",
+  "shell-version": ["51"]
+}
