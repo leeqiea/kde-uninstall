@@ -153,4 +153,4 @@ fs::path installSelf(const char *name) {
     return target;
 }
 
-} // namespace kde_uninstall
+} // kde_uninstall 命名空间结束

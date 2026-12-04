@@ -1,12 +1,16 @@
+#include "kde_uninstall/command.h"
 #include "kde_uninstall/package_manager.h"
 
 #include <algorithm>
+#include <csignal>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -102,12 +106,12 @@ int remove(const Fixture &fixture, const std::vector<std::pair<std::string, fs::
     return ku::removePlannedPaths(static_cast<int>(argv.size()), argv.data());
 }
 
-int removePlan(const Fixture &fixture, const ku::RemovalPlan &plan) {
-    std::vector<std::pair<std::string, fs::path>> targets;
-    for (const auto &target : plan.removalTargets) {
-        targets.emplace_back(target.kind, target.path);
+int removePlan(const Fixture &, const ku::RemovalPlan &plan) {
+    const auto result = ku::runCapture(plan.command);
+    if (result.exitCode != 0) {
+        std::cerr << result.output;
     }
-    return remove(fixture, targets);
+    return result.exitCode;
 }
 
 void appImageTests() {
@@ -155,6 +159,9 @@ void optTests() {
     require(std::getenv("KDE_UNINSTALL_TEST_SANDBOX") && ::geteuid() == 0,
             "opt tests require the CTest bubblewrap sandbox");
     Fixture fixture;
+    write("/usr/local/bin/pacman", "#!/bin/sh\n"
+          "missing=0\nfor path do\ncase \"$path\" in\n-Qqo|--) continue;;\nesac\n"
+          "echo \"error: No package owns $path\" >&2; missing=$((missing+1));\ndone\nexit \"$missing\"\n", true);
     const fs::path root = "/opt/2026 测试软件";
     const auto executable = root / "runtime/start";
     write(executable, "#!/bin/sh\nexit 0\n", true);
@@ -175,7 +182,7 @@ void optTests() {
             "/opt launcher did not select only its executable");
     require(plan->removalTargets.size() == 1, "/opt executable plan selected other files");
 
-    // Common wrappers must resolve the payload, never select the shell/env package.
+    // 遇到常见包装命令时，必须找出实际执行的程序，不能选中 shell 或 env 所属的软件包。
     for (const auto &exec : {"env -i -u OLD DATA=/tmp \"/opt/2026 测试软件/runtime/start\" %f",
                              "/bin/sh \"/opt/2026 测试软件/runtime/start\"",
                              "bash -lc 'exec \"/opt/2026 测试软件/runtime/start\" %U'"}) {
@@ -198,7 +205,8 @@ void optTests() {
     require(vendorPlan && vendorPlan->packageName == vendor / "bin/run", "vendor executable not selected");
     write("/opt/google/chrome/chrome", "#!/bin/sh\n", true);
     auto chrome = ku::removalPlanForDesktop(fixture.desktop("chrome.desktop", "/opt/google/chrome/chrome"));
-    require(chrome && chrome->packageName == "/opt/google/chrome/chrome", "vendor executable not selected");
+    require(chrome && hasTarget(*chrome, "app-dir", "/opt/google/chrome"),
+            "vendor app directory not selected");
 
     write("/opt/bin/shared-app", "#!/bin/sh\n", true);
     auto shared = ku::removalPlanForDesktop(fixture.desktop("shared.desktop", "/opt/bin/shared-app"));
@@ -215,7 +223,7 @@ void optTests() {
             "recursive application directory removal accepted");
     require(remove(fixture, {{"command-link", link}}) != 0, "unassociated command link removal accepted");
 
-    // Simulate an owned executable below a directory that has no package owner.
+    // 模拟可执行文件属于某个软件包，而其所在目录不属于任何软件包的情况。
     write(fixture.tools / "rpm", "#!/bin/sh\ncase \"$*\" in\n*runtime/start*) echo fixture-package; exit 0;;\nesac\nexit 1\n", true);
     auto native = ku::removalPlanForDesktop(desktop);
     require(native && native->manager == "rpm" && native->removalTargets.empty(),
@@ -232,11 +240,113 @@ void optTests() {
             "files outside the removal plan were removed");
 }
 
+void optBundleTests() {
+    Fixture fixture;
+    const fs::path bundle = "/opt/zed.app-linux-x64-1.2.3";
+    const auto program = bundle / "bin/zed";
+    const auto icon = bundle / "share/icons/zed.png";
+    write(program, "#!/bin/sh\nexit 0\n", true);
+    write(bundle / "libexec/zed-editor", "#!/bin/sh\nexit 0\n", true);
+    write(icon, "icon");
+    write(bundle / "share/applications/org.example.Zed.desktop",
+          "[Desktop Entry]\nType=Application\nName=Zed\nExec=zed\n");
+    write("/usr/local/bin/zed", "#!/bin/sh\n# /opt/other-app/bin/other\nexec " + program.string() + " \"$@\"\n", true);
+    const auto link = fixture.home / ".local/bin/zed";
+    fs::create_symlink("/usr/local/bin/zed", link);
+    const auto external = fixture.root / "external";
+    write(external / "keep", "keep");
+    fs::create_directory_symlink(external, bundle / "shared-link");
+
+    const auto desktop = fixture.desktop("zed.desktop", "zed %U");
+    const auto plan = ku::removalPlanForDesktop(desktop);
+    require(plan && plan->removalTargets.size() == 1 && hasTarget(*plan, "app-dir", bundle),
+            "PATH link and shell wrapper did not resolve to the application directory");
+    for (const auto &fallback : {"Icon=" + icon.string(), "TryExec=" + program.string(), "Path=" + bundle.string()}) {
+        auto recovered = ku::removalPlanForDesktop(fixture.desktop("fallback.desktop", "missing-command",
+                                                                  "StartupWMClass=Zed\n" + fallback + "\n"));
+        require(recovered && hasTarget(*recovered, "app-dir", bundle), "could not recover from " + fallback);
+    }
+    const fs::path secondBundle = "/opt/zed.app-2.0";
+    write(secondBundle / "bin/zed", "#!/bin/sh\nexit 0\n", true);
+    const auto conflicting = fixture.desktop("conflicting.desktop", "missing-command",
+        "StartupWMClass=Zed\nTryExec=" + program.string() + "\nPath=" + secondBundle.string() + "\n");
+    const auto conflictingPlan = ku::removalPlanForDesktop(conflicting);
+    require(conflictingPlan && conflictingPlan->removalTargets.size() == 1 &&
+            hasTarget(*conflictingPlan, "desktop", conflicting), "conflicting fallback paths selected an install");
+
+    const auto inlineCommand = fixture.desktop("inline.desktop",
+        "bash -lc 'exec " + program.string() + " \"$@\"' bash %U");
+    const auto inlinePlan = ku::removalPlanForDesktop(inlineCommand);
+    require(inlinePlan && hasTarget(*inlinePlan, "app-dir", bundle), "inline forwarding command not recognized");
+
+    const auto other = bundle / "bin/other-app";
+    write(other, "#!/bin/sh\nexit 0\n", true);
+    auto mixed = ku::removalPlanForDesktop(desktop);
+    require(mixed && hasTarget(*mixed, "file", program) && !hasTarget(*mixed, "app-dir", bundle),
+            "unrelated executable did not block recursive removal");
+    require(removePlan(fixture, *plan) != 0 && fs::exists(other),
+            "guard accepted an application added after planning");
+    fs::remove(other);
+    const auto refreshedPlan = ku::removalPlanForDesktop(desktop);
+    require(refreshedPlan && refreshedPlan->command.front() == "/bin/bash" &&
+            hasTarget(*refreshedPlan, "app-dir", bundle), "standalone Bash bundle command not generated");
+
+    const auto pacman = fixture.tools / "pacman";
+    write(pacman, "#!/bin/sh\n"
+          "missing=0\nfor path do\ncase \"$path\" in\n-Qqo|--) continue;;\n"
+          "*/share/icons/zed.png) echo fixture-package;;\n"
+          "*) echo \"error: No package owns $path\" >&2; missing=$((missing+1));;\n"
+          "esac\ndone\nexit \"$missing\"\n", true);
+    mixed = ku::removalPlanForDesktop(desktop);
+    require(mixed && hasTarget(*mixed, "desktop", desktop) && !hasTarget(*mixed, "app-dir", bundle),
+            "package-owned descendant did not block direct removal");
+    const auto systemPacman = fs::path("/usr/local/bin/pacman");
+    fs::rename(systemPacman, systemPacman.parent_path() / "pacman-unowned");
+    fs::copy_file(pacman, systemPacman);
+    require(removePlan(fixture, *refreshedPlan) != 0 && fs::exists(icon),
+            "guard accepted a package file added after planning");
+    fs::rename(systemPacman.parent_path() / "pacman-unowned", systemPacman);
+    write(pacman, "#!/bin/sh\nfor path do\ncase \"$path\" in\n*/bin/zed) echo fixture-package; exit 0;;\n"
+          "esac\ndone\nexit 1\n", true);
+    auto owned = ku::removalPlanForDesktop(desktop);
+    require(owned && owned->manager == "pacman" && owned->packageName == "fixture-package",
+            "package-owned wrapper target was not handed to pacman");
+    fs::remove(pacman);
+
+    require(removePlan(fixture, *refreshedPlan) == 0,
+            "guarded bundle removal failed");
+    require(!fs::exists(bundle) && fs::exists(secondBundle / "bin/zed") && fs::exists(external / "keep") &&
+            fs::is_symlink(link) && fs::exists(desktop),
+            "bundle removal did not stay within the application directory");
+
+    const fs::path live = "/opt/live-app/bin/live-app";
+    fs::create_directories(live.parent_path());
+    fs::copy_file("/bin/sleep", live);
+    int ready[2];
+    require(::pipe2(ready, O_CLOEXEC) == 0, "could not create exec notification pipe");
+    const pid_t child = ::fork();
+    require(child >= 0, "could not launch process fixture");
+    if (child == 0) {
+        ::close(ready[0]);
+        ::execl(live.c_str(), live.c_str(), "30", static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    ::close(ready[1]);
+    char unused;
+    const auto notified = ::read(ready[0], &unused, 1);
+    ::close(ready[0]);
+    auto livePlan = ku::removalPlanForDesktop(fixture.desktop("live-app.desktop", "missing-launcher"));
+    ::kill(child, SIGTERM);
+    ::waitpid(child, nullptr, 0);
+    require(notified == 0 && livePlan && hasTarget(*livePlan, "app-dir", "/opt/live-app"),
+            "running executable did not recover a broken launcher");
+}
+
 
 void homeInstallTests() {
     Fixture fixture;
 
-    // A bin/ layout inside a shared directory does not prove ownership of the directory.
+    // 共享目录包含 bin/ 子目录，仍不足以证明该共享目录属于此应用。
     auto bundle = fixture.home / "Projects/Fooapp-1.2.3";
     auto executable = bundle / "bin/fooapp";
     write(executable, "#!/bin/sh\n", true);
@@ -264,14 +374,14 @@ void homeInstallTests() {
                 fs::exists(config) && fs::exists(icon) && fs::exists(unrelated),
             "unknown source removal deleted unrelated files");
 
-    // AppImage outside ~/Applications.
+    // 位于 ~/Applications 之外的 AppImage。
     auto image = fixture.home / "Downloads/Bar-2.0-x86_64.AppImage";
     write(image, "elf", true);
     auto barPlan = ku::removalPlanForDesktop(fixture.desktop("bar.desktop", image.string()));
     require(barPlan && barPlan->manager == "AppImage" && hasTarget(*barPlan, "appimage", image),
             "AppImage in Downloads not recognized");
 
-    // Loose script in ~/.local/bin removes only the file.
+    // 卸载 ~/.local/bin 中的独立脚本时，只删除该脚本文件。
     auto script = fixture.home / ".local/bin/baz-tool";
     write(script, "#!/bin/sh\n", true);
     auto bazPlan = ku::removalPlanForDesktop(fixture.desktop("baz.desktop", "baz-tool"));
@@ -280,7 +390,7 @@ void homeInstallTests() {
                          [](const auto &t) { return t.kind == "app-dir"; }),
             "~/.local/bin treated as app directory");
 
-    // Interpreter launch: select the jar and keep the runtime.
+    // 通过解释器启动时，选中 JAR 文件并保留运行时。
     auto jarApp = fixture.home / "apps/Qux";
     write(jarApp / "qux.jar", "jar");
     write(fixture.tools / "java", "#!/bin/sh\n", true);
@@ -290,7 +400,7 @@ void homeInstallTests() {
             "java payload not recognized or runtime package selected");
     fs::remove(fixture.tools / "rpm");
 
-    // Orphan launcher: program gone, launcher still removable.
+    // 程序已被移除时，残留的启动器仍可删除。
     auto orphan = fixture.desktop("fooapp.desktop", "/nonexistent/fooapp", "Icon=fooapp\n");
     auto orphanPlan = ku::removalPlanForDesktop(orphan);
     require(orphanPlan && orphanPlan->manager == "启动器残留" && hasTarget(*orphanPlan, "desktop", orphan) &&
@@ -298,7 +408,7 @@ void homeInstallTests() {
             "orphan launcher not removable");
     require(removePlan(fixture, *orphanPlan) == 0 && !fs::exists(orphan), "orphan launcher removal failed");
 
-    // Browser web app: launcher and icon only.
+    // 卸载浏览器网页应用时，只删除启动器和图标。
     write(fixture.tools / "chromium", "#!/bin/sh\n", true);
     auto web = fixture.desktop("fooapp.desktop", "chromium --profile-directory=Default --app-id=abc",
                                "Icon=fooapp\n");
@@ -307,7 +417,7 @@ void homeInstallTests() {
                 hasTarget(*webPlan, "icon", icon) && webPlan->removalTargets.size() == 2,
             "web app not handled");
 
-    // Steam and Wine launchers go to their own uninstallers.
+    // Steam 和 Wine 启动器分别交由各自的卸载工具处理。
     auto steam = ku::removalPlanForDesktop(fixture.desktop("game.desktop", "steam steam://rungameid/42"));
     require(steam && steam->manager == "steam" && steam->command.back() == "steam://uninstall/42" &&
                 !steam->note.empty(),
@@ -317,7 +427,7 @@ void homeInstallTests() {
     require(wine && wine->manager == "wine" && wine->command.back() == "uninstaller" &&
                 wine->command[1] == "WINEPREFIX=/home/u/.wine" && !wine->note.empty(),
             "wine launcher not handled");
-    // Guarded remover rejects dangerous targets.
+    // 带安全检查的删除程序会拒绝危险目标。
     require(remove(fixture, {{"app-dir", fixture.home}}) != 0, "home accepted as app dir");
     require(remove(fixture, {{"app-dir", fixture.home / "Downloads"}}) != 0, "Downloads accepted as app dir");
     fs::create_directories(fixture.home / ".ssh");
@@ -546,12 +656,13 @@ void launcherAttributionTests() {
             "matching packaged launcher was not recognized");
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 int main(int argc, char **argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--opt-sandbox") {
             optTests();
+            optBundleTests();
         } else {
             appImageTests();
             homeInstallTests();

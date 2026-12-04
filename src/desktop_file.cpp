@@ -377,4 +377,4 @@ bool generatedCopyPointsToMissingSource(const std::vector<std::string> &lines) {
     return source && !trim(*source).empty() && !fs::exists(trim(*source));
 }
 
-} // namespace kde_uninstall
+} // kde_uninstall 命名空间结束

@@ -33,4 +33,4 @@ struct RemovalPlan {
     std::vector<std::string> preparationCommand{};
 };
 
-} // namespace kde_uninstall
+}

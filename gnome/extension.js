@@ -28,13 +28,16 @@ function decodeField(field) {
     return new TextDecoder().decode(bytes);
 }
 
-function createDialog(command, note) {
+function createDialog(preview, note, fileRemoval) {
     const dialog = new ModalDialog();
-    const content = new MessageDialogContent({title: '卸载命令', description: note});
+    const content = new MessageDialogContent({
+        title: fileRemoval ? '确认卸载' : '卸载命令',
+        description: note,
+    });
     content.set_width(510);
     dialog.contentLayout.add_child(content);
 
-    const label = new St.Label({text: command, style: 'font-family: monospace;'});
+    const label = new St.Label({text: preview, style: 'font-family: monospace;'});
     label.clutter_text.line_wrap = true;
     label.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
     label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
@@ -48,6 +51,33 @@ function createDialog(command, note) {
     scroll.set_child(commandLayout);
     dialog.contentLayout.add_child(scroll);
     return dialog;
+}
+
+async function executeRemoval(command) {
+    let args = ['/bin/bash', '-p', '-c', command];
+    if (command.startsWith('sudo ')) {
+        const gnomeTerminal = GLib.find_program_in_path('gnome-terminal');
+        const terminal = GLib.find_program_in_path('x-terminal-emulator');
+        if (gnomeTerminal)
+            args = [gnomeTerminal, '--wait', '--', ...args];
+        else if (terminal)
+            args = [terminal, '-e', ...args];
+        else
+            throw new Error('需要终端输入管理员密码。可以复制命令到终端执行。');
+    }
+    const process = Gio.Subprocess.new(args, Gio.SubprocessFlags.STDERR_PIPE);
+    const error = await new Promise((resolve, reject) => {
+        process.communicate_utf8_async(null, null, (self, result) => {
+            try {
+                const [, , stderr] = self.communicate_utf8_finish(result);
+                resolve(stderr);
+            } catch (failure) {
+                reject(failure);
+            }
+        });
+    });
+    if (!process.get_successful())
+        throw new Error(error?.trim() || '卸载命令执行失败。');
 }
 
 export default class UninstallExtension extends Extension {
@@ -86,17 +116,19 @@ export default class UninstallExtension extends Extension {
             if (!line)
                 throw new Error('卸载工具没有返回命令。');
 
-            const [action, encodedCommand, encodedNote] = line.split(' ');
+            const [action, encodedCommand, encodedNote, encodedTargets] = line.split(' ');
             if (action === 'error')
                 throw new Error(decodeField(encodedCommand));
             if (action !== 'command' || !encodedCommand || encodedNote === undefined)
                 throw new Error('无法读取卸载命令。');
 
             const command = decodeField(encodedCommand);
-            const dialog = createDialog(command, decodeField(encodedNote));
+            const dialog = createDialog(encodedTargets ? decodeField(encodedTargets) : command,
+                decodeField(encodedNote), Boolean(encodedTargets));
             request.dialog = dialog;
+            let confirmed = false;
             await new Promise(resolve => {
-                dialog.connect('destroy', resolve);
+                dialog.connect('destroy', () => resolve());
                 dialog.addButton({
                     label: '复制命令',
                     action: () => {
@@ -109,9 +141,20 @@ export default class UninstallExtension extends Extension {
                     key: Clutter.KEY_Escape,
                     action: () => dialog.close(),
                 });
+                if (encodedTargets) {
+                    dialog.addButton({
+                        label: '卸载',
+                        action: () => {
+                            confirmed = true;
+                            dialog.close();
+                        },
+                    });
+                }
                 if (!dialog.open())
                     dialog.destroy();
             });
+            if (confirmed && this._request === request)
+                await executeRemoval(command);
         } catch (error) {
             if (this._request === request)
                 Main.notifyError('gnome-uninstall', error.message);

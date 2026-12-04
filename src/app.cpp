@@ -42,7 +42,7 @@ void printHelp() {
               << "The installer uses ~/.local/bin and the user XDG data directory.\n";
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 int runApp(int argc, char **argv) {
     const bool shellDialog = argc == 3 && std::string(argv[1]) == "--uninstall-shell";
@@ -90,4 +90,4 @@ int runApp(int argc, char **argv) {
     }
 }
 
-} // namespace kde_uninstall
+} // kde_uninstall 命名空间结束

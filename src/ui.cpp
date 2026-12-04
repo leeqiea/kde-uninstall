@@ -60,12 +60,23 @@ std::string formatShellArguments(const std::vector<std::string> &args) {
     return command;
 }
 
-// Hex keeps paths and notes with line breaks in one protocol record.
+// 十六进制编码使含有换行符的路径和备注仍能保存在同一条协议记录中。
 void writeShellField(const std::string &value) {
     constexpr char hex[] = "0123456789abcdef";
     for (unsigned char byte : value) {
         std::cout << hex[byte >> 4] << hex[byte & 15];
     }
+}
+
+std::string removalTargetPreview(const RemovalPlan &plan) {
+    std::string preview;
+    for (const auto &target : plan.removalTargets) {
+        if (!preview.empty()) {
+            preview += '\n';
+        }
+        preview += target.path;
+    }
+    return preview;
 }
 
 QString fromUtf8(const std::string &value) {
@@ -91,8 +102,8 @@ QColor windowTextBlend(const QPalette &palette, qreal amount) {
 QTextEdit *commandPreview(const QString &command, const QPalette &palette) {
     auto *preview = new QTextEdit;
     preview->setReadOnly(true);
-    preview->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    preview->setFocusPolicy(Qt::NoFocus);
+    preview->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    preview->setFocusPolicy(Qt::ClickFocus);
     preview->setAccessibleName(QStringLiteral("将执行的命令"));
     preview->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     preview->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -112,7 +123,7 @@ QTextEdit *commandPreview(const QString &command, const QPalette &palette) {
 }
 
 bool needsTerminal(const RemovalPlan &plan) {
-    // These managers can ask for approval of additional changes. Display the full transaction.
+    // 这些包管理器可能要求用户确认额外变更，因此显示完整的事务。
     return plan.command.front() == "sudo" ||
            (!plan.preparationCommand.empty() && plan.preparationCommand.front() == "sudo") ||
            plan.manager == "apt" || plan.manager == "dnf" || plan.manager == "zypper" ||
@@ -163,7 +174,7 @@ int runRemovalStep(const std::vector<std::string> &command, QString &details) {
     return process.exitCode();
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 void showError(const std::string &message) {
     if (commandExists("kdialog")) {
@@ -194,7 +205,7 @@ int confirmDesktopRemoval(RemovalPlan plan) {
 
     const bool terminal = needsTerminal(plan);
     if (plan.manager == "pacman") {
-        // pacman -R targets the named package and refuses to break dependencies.
+        // pacman -R 以指定的包为卸载目标，并拒绝破坏依赖关系的操作。
         plan.command.insert(plan.command.end() - 1, "--noconfirm");
     }
     const auto command = formatRemovalCommand(plan);
@@ -249,10 +260,10 @@ int confirmDesktopRemoval(RemovalPlan plan) {
         content->addWidget(label);
     };
     addDetail(QStringLiteral("来源：%1").arg(fromUtf8(plan.manager)));
-    if (!plan.packageName.empty()) {
-        const auto targetLabel = plan.removalTargets.empty() ? QStringLiteral("软件包：%1")
-                                                            : QStringLiteral("目标：%1");
-        addDetail(targetLabel.arg(fromUtf8(plan.packageName)));
+    if (!plan.removalTargets.empty()) {
+        addDetail(QStringLiteral("目标：%1").arg(fromUtf8(removalTargetPreview(plan))));
+    } else if (!plan.packageName.empty()) {
+        addDetail(QStringLiteral("软件包：%1").arg(fromUtf8(plan.packageName)));
     }
     content->addSpacing(8);
     addDetail(QStringLiteral("将执行"));
@@ -279,7 +290,7 @@ int confirmDesktopRemoval(RemovalPlan plan) {
     layout->addLayout(buttons);
     QObject::connect(remove, &QPushButton::clicked, &dialog, &QDialog::accept);
     QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
-    // The document wraps to its viewport width when the dialog is shown.
+    // 显示对话框时，文档会按视口宽度自动换行。
     QTimer::singleShot(0, &dialog, [&dialog, layout] {
         layout->activate();
         dialog.resize(dialog.width(), layout->heightForWidth(dialog.width()));
@@ -302,7 +313,7 @@ int confirmDesktopRemoval(RemovalPlan plan) {
                 continue;
             }
             status = runRemovalStep(*step, details);
-            // The Plasma agent can report a dismissed prompt as an authorization denial.
+            // Plasma 认证代理可能将关闭提示框报告为授权被拒绝。
             const bool authorizationEnded = status == 126 ||
                 (status == 127 && details.section(QLatin1Char('\n'), 0, 0) ==
                     QStringLiteral("Error executing command as another user: Not authorized"));
@@ -330,11 +341,15 @@ void showShellError(const std::string &message) {
     std::cout << std::endl;
 }
 
-void showShellRemovalCommand(const std::string &command, const std::string &note) {
+void showShellRemovalCommand(const RemovalPlan &plan) {
     std::cout << "command ";
-    writeShellField(command);
+    writeShellField(formatRemovalCommand(plan));
     std::cout << ' ';
-    writeShellField(note);
+    writeShellField(plan.note);
+    if (!plan.removalTargets.empty()) {
+        std::cout << ' ';
+        writeShellField(removalTargetPreview(plan));
+    }
     std::cout << std::endl;
 }
 
@@ -349,4 +364,4 @@ void refreshKdeCache() {
     }
 }
 
-} // namespace kde_uninstall
+} // kde_uninstall 命名空间结束

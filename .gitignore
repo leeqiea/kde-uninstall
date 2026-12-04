@@ -1,4 +1,4 @@
-# Build outputs
+# 构建产物
 /build/
 /cmake-build-*/
 CMakeFiles/
@@ -8,18 +8,18 @@ Makefile
 build.ninja
 compile_commands.json
 
-# Local IDE files
+# 本地 IDE 文件
 .idea/
 .vscode/
 
-# Generated binaries
+# 生成的二进制文件
 /main
 /kde-uninstall
 *.o
 *.so
 *.a
 
-# Runtime/local files
+# 运行时文件和本地文件
 *.log
 *.tmp
 .DS_Store

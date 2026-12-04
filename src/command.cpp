@@ -115,4 +115,4 @@ int runNoCapture(const std::vector<std::string> &args) {
     return runCapture(args, 4096).exitCode;
 }
 
-} // namespace kde_uninstall
+} // kde_uninstall 命名空间结束

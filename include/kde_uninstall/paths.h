@@ -21,4 +21,4 @@ std::vector<std::filesystem::path> applicationRoots();
 std::optional<std::filesystem::path> selfPath();
 std::filesystem::path installSelf(const char *name = kProgramName);
 
-} // namespace kde_uninstall
+}

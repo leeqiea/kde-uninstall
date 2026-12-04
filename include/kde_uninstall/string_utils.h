@@ -13,4 +13,4 @@ std::string firstLine(const std::string &value);
 std::string basenameOf(const std::string &path);
 std::string currentLocaleName();
 
-} // namespace kde_uninstall
+}

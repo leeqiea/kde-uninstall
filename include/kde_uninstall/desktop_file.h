@@ -27,4 +27,4 @@ std::vector<std::string> unpatchDesktopFile(const std::vector<std::string> &orig
 bool sameLines(const std::vector<std::string> &left, const std::vector<std::string> &right);
 bool generatedCopyPointsToMissingSource(const std::vector<std::string> &lines);
 
-} // namespace kde_uninstall
+}

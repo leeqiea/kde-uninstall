@@ -11,4 +11,4 @@ inline constexpr const char *kGnomeProgramName = "gnome-uninstall";
 inline constexpr const char *kProgramName = "kde-uninstall";
 inline constexpr const char *kKickerActionProviderFile = "kde-uninstall.desktop";
 
-} // namespace kde_uninstall
+}

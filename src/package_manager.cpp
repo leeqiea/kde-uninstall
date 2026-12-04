@@ -5,15 +5,20 @@
 #include "kde_uninstall/desktop_file.h"
 #include "kde_uninstall/paths.h"
 #include "kde_uninstall/string_utils.h"
+#include "remove_files_script.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -25,8 +30,7 @@ namespace kde_uninstall {
 using Env = std::map<std::string, std::optional<std::string>>;
 
 // ---------------------------------------------------------------------------
-// Exec= parsing. Parse only; never run a launcher command to discover its
-// installation.
+// 解析 Exec= 字段。只解析内容，绝不执行启动命令来查找安装位置。
 // ---------------------------------------------------------------------------
 
 std::vector<std::string> parseDesktopExec(const std::string &exec) {
@@ -87,14 +91,14 @@ std::string lowerAscii(std::string value) {
     return value;
 }
 
-// Wrappers that only change how the real program runs.
+// 只改变实际程序运行方式的包装命令。
 bool isTransparentWrapper(const std::string &name) {
     static const std::set<std::string> names = {
         "gamemoderun", "prime-run", "mangohud", "nohup", "firejail", "optirun", "primusrun", "pvkrun", "strangle"};
     return names.count(lowerAscii(name)) != 0;
 }
 
-// Returns the tokens starting at the real program, after env/shell/wrappers.
+// 跳过 env、shell 等包装命令，返回从实际程序开始的命令词元。
 std::optional<std::vector<std::string>> commandFromTokens(const std::vector<std::string> &tokens,
                                                           Env &env,
                                                           int depth = 0) {
@@ -149,10 +153,17 @@ std::optional<std::vector<std::string>> commandFromTokens(const std::vector<std:
     } else if (name == "sh" || name == "bash" || name == "dash" || name == "zsh") {
         ++i;
         if (i < tokens.size() && (tokens[i] == "-c" || tokens[i] == "-lc")) {
-            if (++i == tokens.size() || tokens[i].find_first_of(";&|<>`$\n\r") != std::string::npos) {
+            if (++i == tokens.size()) {
                 return std::nullopt;
             }
-            auto command = parseDesktopExec(tokens[i]);
+            auto script = trim(tokens[i]);
+            if (endsWith(script, " \"$@\"")) {
+                script.resize(script.size() - (sizeof(" \"$@\"") - 1));
+            }
+            if (script.find_first_of(";&|<>`$\n\r") != std::string::npos) {
+                return std::nullopt;
+            }
+            auto command = parseDesktopExec(script);
             if (!command.empty() && command.front() == "exec") {
                 command.erase(command.begin());
             }
@@ -191,7 +202,7 @@ std::optional<std::string> executableFromDesktopExec(const std::string &exec) {
 }
 
 // ---------------------------------------------------------------------------
-// Native package ownership
+// 查询系统软件包归属
 // ---------------------------------------------------------------------------
 
 std::optional<std::string> firstPackageFromDpkgOutput(const std::string &output) {
@@ -232,14 +243,15 @@ std::optional<std::string> firstPackageFromEopkgOutput(const std::string &output
     return std::nullopt;
 }
 
-std::optional<std::pair<std::string, std::string>> nativeOwnerForPath(const fs::path &path) {
+std::optional<std::pair<std::string, std::string>> nativeOwnerForPath(const fs::path &path,
+                                                                     bool checkPacman = true) {
     std::error_code ec;
     if (path.empty() || !fs::exists(path, ec)) {
         return std::nullopt;
     }
     std::string p = path.string();
 
-    if (commandExists("pacman")) {
+    if (checkPacman && commandExists("pacman")) {
         auto result = runCapture({"pacman", "-Qqo", p});
         if (result.exitCode == 0 && !firstLine(result.output).empty()) {
             return std::make_pair("pacman", firstLine(result.output));
@@ -305,10 +317,10 @@ std::vector<std::string> withAdminPrivileges(std::vector<std::string> command) {
 }
 
 // ---------------------------------------------------------------------------
-// Path helpers
+// 路径处理辅助函数
 // ---------------------------------------------------------------------------
 
-// Keeps ASCII alphanumerics and every non-ASCII byte so CJK names still match.
+// 保留 ASCII 字母、数字和所有非 ASCII 字节，确保中日韩名称仍可匹配。
 std::string identityToken(const std::string &value) {
     std::string result;
     for (unsigned char c : lowerAscii(value)) {
@@ -319,7 +331,7 @@ std::string identityToken(const std::string &value) {
     return result;
 }
 
-// "Obsidian-1.5.3-x86_64" -> "Obsidian", "foo_v2" -> "foo".
+// 例如，将 “Obsidian-1.5.3-x86_64” 简化为 “Obsidian”，将 “foo_v2” 简化为 “foo”。
 std::string stripVersion(std::string value) {
     std::string lowered = lowerAscii(value);
     for (const char *suffix : {"-x86_64", "_x86_64", ".x86_64", "-amd64", "_amd64", "-x64", "-aarch64",
@@ -421,6 +433,11 @@ bool isPublicDirName(const std::string &name) {
     return publicNames.count(lowerAscii(name)) != 0;
 }
 
+bool isNamedContainer(const fs::path &path) {
+    static const std::set<std::string> vendors = {"google", "jetbrains", "microsoft"};
+    return vendors.count(lowerAscii(path.string())) != 0;
+}
+
 std::map<std::string, fs::path> xdgUserDirMap(const fs::path &home) {
     std::map<std::string, fs::path> dirs = {
         {"DESKTOP", home / "Desktop"},     {"DOWNLOAD", home / "Downloads"}, {"DOCUMENTS", home / "Documents"},
@@ -455,7 +472,7 @@ std::map<std::string, fs::path> xdgUserDirMap(const fs::path &home) {
 }
 
 // ---------------------------------------------------------------------------
-// Safety checks also run inside the guarded remover.
+// 带安全检查的删除程序也会执行这些检查。
 // ---------------------------------------------------------------------------
 
 bool isAllowedLooseLocation(const fs::path &path, const fs::path &ownerHome, const fs::path &ownerDataHome) {
@@ -490,7 +507,7 @@ bool isUserSettingsPath(const fs::path &path, const fs::path &ownerHome) {
     return false;
 }
 
-// A single program file (or a link to one) that no package owns.
+// 一个不属于任何软件包的独立程序文件，或指向它的链接。
 bool isSafeLooseFile(const fs::path &path,
                      const fs::path &ownerHome,
                      const fs::path &ownerDataHome,
@@ -621,7 +638,7 @@ bool isApplicationKind(const std::string &kind) {
 }
 
 // ---------------------------------------------------------------------------
-// Launcher analysis
+// 分析启动器
 // ---------------------------------------------------------------------------
 
 bool isWineName(const std::string &name) {
@@ -629,7 +646,7 @@ bool isWineName(const std::string &name) {
     return n == "wine" || n == "wine64" || n == "wine-stable" || n == "wine-staging" || n == "wine-devel";
 }
 
-// Runtimes that run an application file; the runtime package is never the app.
+// 这些运行时负责运行应用文件，运行时软件包不属于应用本身。
 bool isInterpreterName(const std::string &name) {
     static const std::set<std::string> names = {
         "java", "javaw", "node", "nodejs", "mono", "dotnet", "perl", "ruby", "php", "lua", "luajit", "love",
@@ -639,7 +656,7 @@ bool isInterpreterName(const std::string &name) {
            startsWith(n, "electron") || startsWith(n, "java-");
 }
 
-// Programs that open something else; they never identify the application.
+// 这些程序负责打开其他内容，无法据此识别应用本身。
 bool isLauncherToolName(const std::string &name) {
     static const std::set<std::string> names = {
         "flatpak", "snap", "steam", "xdg-open", "gtk-launch", "gtk4-launch", "gio", "kioclient", "kioclient5",
@@ -651,18 +668,19 @@ bool isLauncherToolName(const std::string &name) {
 }
 
 struct LaunchInfo {
-    std::vector<std::string> command; // starts at the real program
+    std::vector<std::string> command; // 从实际程序开始
     Env env;
-    std::optional<fs::path> program;  // resolved through PATH, not canonical
-    std::optional<fs::path> payload;  // file run by an interpreter
-    bool sharedProgram = false;       // interpreter or launcher tool
+    std::optional<fs::path> program;  // 通过 PATH 查找，未规范化
+    std::optional<fs::path> payload;  // 由解释器执行的文件
+    bool sharedProgram = false;       // 解释器或启动工具
     bool webApp = false;
 };
 
 std::optional<fs::path> resolveCommandPath(const std::string &command,
                                            const std::vector<std::string> &lines,
                                            bool searchPath,
-                                           const std::string *searchDirectories = nullptr) {
+                                           const std::string *searchDirectories = nullptr,
+                                           bool strictPath = true) {
     fs::path path(command);
     if (path.is_absolute()) {
         return path;
@@ -680,7 +698,10 @@ std::optional<fs::path> resolveCommandPath(const std::string &command,
     if (searchDirectories) {
         for (const auto &entry : split(*searchDirectories, ':')) {
             if (!fs::path(entry).is_absolute()) {
-                return std::nullopt;
+                if (strictPath) {
+                    return std::nullopt;
+                }
+                continue;
             }
             if (auto resolved = findExecutable((fs::path(entry) / path).string())) {
                 return fs::path(*resolved);
@@ -725,7 +746,8 @@ std::optional<std::string> interpreterPayloadArg(const std::vector<std::string> 
     return std::nullopt;
 }
 
-std::optional<LaunchInfo> launchInfo(const std::vector<std::string> &lines) {
+std::optional<LaunchInfo> launchInfo(const std::vector<std::string> &lines,
+                                    const std::string *desktopPathEnv = nullptr) {
     auto exec = getKey(lines, "Desktop Entry", "Exec");
     if (!exec) {
         return std::nullopt;
@@ -746,7 +768,7 @@ std::optional<LaunchInfo> launchInfo(const std::vector<std::string> &lines) {
         searchPath = it->second.value_or("");
     }
     info.program = resolveCommandPath(info.command.front(), lines, true,
-                                      searchPath ? &*searchPath : nullptr);
+                                      searchPath ? &*searchPath : desktopPathEnv, searchPath.has_value());
     const auto name = basenameOf(info.command.front());
     const auto resolvedName = info.program ? canonicalNormal(*info.program).filename().string() : name;
     const auto &interpreter = isInterpreterName(name) ? name : resolvedName;
@@ -765,7 +787,7 @@ std::optional<LaunchInfo> launchInfo(const std::vector<std::string> &lines) {
     return info;
 }
 
-// The file that is the application itself, when there is one.
+// 如果能确定应用对应的文件，则返回该文件。
 std::optional<fs::path> applicationFile(const LaunchInfo &info) {
     if (info.payload) {
         return info.payload;
@@ -781,14 +803,14 @@ std::optional<fs::path> applicationFileForDesktop(const std::vector<std::string>
     return info ? applicationFile(*info) : std::nullopt;
 }
 
-// Kept for callers that only need the resolved program path.
+// 供只需要解析后程序路径的调用方使用。
 std::optional<fs::path> desktopExecPath(const std::vector<std::string> &lines) {
     auto info = launchInfo(lines);
     return info ? info->program : std::nullopt;
 }
 
 // ---------------------------------------------------------------------------
-// Target collection
+// 收集卸载目标
 // ---------------------------------------------------------------------------
 
 void addRemovalTarget(std::vector<RemovalTarget> &targets,
@@ -831,6 +853,7 @@ struct PlanContext {
     std::optional<LaunchInfo> launch;
     fs::path home;
     fs::path dataHome;
+    std::string pathEnv;
 };
 
 std::vector<std::string> appIdentities(const PlanContext &ctx,
@@ -847,7 +870,7 @@ std::vector<std::string> appIdentities(const PlanContext &ctx,
     for (const auto &desktop : {ctx.desktopPath, ctx.sourcePath}) {
         const auto stem = desktop.stem().string();
         add(stem);
-        // Reverse-DNS ids such as org.example.App also match "App".
+        // org.example.App 等反向 DNS 格式的标识符也能匹配 “App”。
         if (std::count(stem.begin(), stem.end(), '.') >= 2) {
             add(stem.substr(stem.rfind('.') + 1));
         }
@@ -867,6 +890,371 @@ std::vector<std::string> appIdentities(const PlanContext &ctx,
         add(canonicalIfPossible(*application).stem().string());
     }
     return identities;
+}
+
+// /opt 下只允许选中独立应用，厂商目录本身不能成为卸载目标。
+std::optional<fs::path> optDirectoryFor(const fs::path &path, bool allowDirectoryItself = false) {
+    const fs::path opt = "/opt";
+    if (!lexicallyInside(path, opt)) {
+        return std::nullopt;
+    }
+    const auto relative = path.lexically_relative(opt);
+    auto part = relative.begin();
+    fs::path directory = opt / *part++;
+    if (isNamedContainer(directory.filename())) {
+        if (part == relative.end()) {
+            return std::nullopt;
+        }
+        directory /= *part++;
+    }
+    if (isPublicDirName(directory.filename().string()) || startsWith(directory.filename().string(), ".") ||
+        (!allowDirectoryItself && part == relative.end())) {
+        return std::nullopt;
+    }
+    return directory;
+}
+
+std::optional<fs::path> canonicalFile(const fs::path &path) {
+    std::error_code ec;
+    auto canonical = fs::canonical(path, ec);
+    if (ec || !fs::is_regular_file(canonical, ec)) {
+        return std::nullopt;
+    }
+    return canonical;
+}
+
+std::string optName(const fs::path &path) {
+    const fs::path name = stripVersion(path.filename().string());
+    if (hasAnyExtension(name, {".app", ".appimage", ".sh", ".bin", ".jar", ".exe", ".py"})) {
+        return identityToken(name.stem().string());
+    }
+    return identityToken(name.string());
+}
+
+std::vector<std::string> optIdentities(const PlanContext &ctx) {
+    auto ids = appIdentities(ctx, std::nullopt);
+    for (const std::string key : {"Name", "StartupWMClass"}) {
+        if (auto value = getKey(ctx.lines, "Desktop Entry", key)) {
+            ids.push_back(optName(trim(*value)));
+        }
+    }
+    if (ctx.launch && !ctx.launch->sharedProgram) {
+        ids.push_back(optName(ctx.launch->command.front()));
+    }
+    return ids;
+}
+
+bool matchesOptProgram(const fs::path &program, const std::string &id) {
+    const auto name = optName(program);
+    if (name == id) {
+        return true;
+    }
+    // 一些软件把真正的程序放在启动命令旁边，例如 zed 和 zed-editor。
+    const auto base = lowerAscii(program.filename().string());
+    for (const std::string suffix : {"-editor", "-launcher", "-bin"}) {
+        if (endsWith(base, suffix) && optName(base.substr(0, base.size() - suffix.size())) == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<std::string> readShellWrapper(const fs::path &path) {
+    std::ifstream input(path, std::ios::binary);
+    char magic[2];
+    if (!input.read(magic, sizeof(magic)) || magic[0] != '#' || magic[1] != '!') {
+        return std::nullopt;
+    }
+    constexpr std::size_t maxScriptSize = 64 * 1024;
+    std::string content(maxScriptSize + 1, '\0');
+    input.read(content.data(), content.size());
+    content.resize(static_cast<std::size_t>(input.gcount()));
+    if (!input.eof() || content.size() > maxScriptSize || content.find('\0') != std::string::npos) {
+        return std::nullopt;
+    }
+    const auto shebang = parseDesktopExec(firstLine(content));
+    const auto shell = std::find_if(shebang.begin(), shebang.end(), [](const std::string &arg) {
+        const auto name = basenameOf(arg);
+        return name == "sh" || name == "bash" || name == "dash" || name == "zsh" || name == "ksh";
+    });
+    return shell == shebang.end() ? std::nullopt : std::optional<std::string>(std::move(content));
+}
+
+void traceOptPrograms(const fs::path &path, std::set<fs::path> &programs,
+                      std::set<fs::path> &visiting, int depth = 0) {
+    const auto file = canonicalFile(path);
+    if (!file || depth == 8 || !visiting.insert(*file).second) {
+        return;
+    }
+    std::set<fs::path> forwarded;
+    if (auto script = readShellWrapper(*file)) {
+        for (const auto &line : split(*script, '\n')) {
+            auto tokens = parseDesktopExec(line);
+            if (!tokens.empty() && tokens.front() == "exec") {
+                tokens.erase(tokens.begin());
+            }
+            Env env;
+            // 只接受命令位置的字面量路径，避免把注释、参数或变量里的路径当成程序。
+            if (auto command = commandFromTokens(tokens, env);
+                command && fs::path(command->front()).is_absolute() &&
+                command->front().find_first_of("$`;&|<>") == std::string::npos) {
+                traceOptPrograms(command->front(), forwarded, visiting, depth + 1);
+            }
+        }
+    }
+    if (forwarded.empty() && lexicallyInside(*file, "/opt")) {
+        forwarded.insert(*file);
+    }
+    programs.merge(forwarded);
+    visiting.erase(*file);
+}
+
+struct OptEvidence {
+    std::set<fs::path> programs;
+    std::set<fs::path> directories;
+    bool fromExec = false;
+};
+
+OptEvidence optEvidence(const PlanContext &ctx, const std::optional<fs::path> &file) {
+    OptEvidence evidence;
+    std::set<fs::path> visiting;
+    const auto addProgramDirectories = [&] {
+        for (const auto &program : evidence.programs) {
+            if (auto directory = optDirectoryFor(program)) {
+                evidence.directories.insert(*directory);
+            }
+        }
+    };
+    if (file) {
+        traceOptPrograms(*file, evidence.programs, visiting);
+        if (!evidence.programs.empty()) {
+            evidence.fromExec = true;
+            addProgramDirectories();
+            return evidence;
+        }
+        if (auto realFile = canonicalFile(*file); realFile && !readShellWrapper(*realFile)) {
+            return evidence;
+        }
+    }
+
+    const auto ids = optIdentities(ctx);
+    const auto matchesLauncher = [&](const fs::path &program) {
+        const auto directory = optDirectoryFor(program);
+        return std::any_of(ids.begin(), ids.end(), [&](const auto &id) {
+            return !id.empty() && (matchesOptProgram(program, id) || (directory && optName(*directory) == id));
+        });
+    };
+    if (auto value = getKey(ctx.lines, "Desktop Entry", "TryExec")) {
+        if (auto path = resolveCommandPath(trim(*value), ctx.lines, true, &ctx.pathEnv, false)) {
+            std::set<fs::path> candidates;
+            traceOptPrograms(*path, candidates, visiting);
+            std::copy_if(candidates.begin(), candidates.end(), std::inserter(evidence.programs, evidence.programs.end()),
+                         matchesLauncher);
+        }
+    }
+    for (const std::string key : {"Icon", "Path"}) {
+        auto value = getKey(ctx.lines, "Desktop Entry", key);
+        if (!value || !fs::path(trim(*value)).is_absolute()) {
+            continue;
+        }
+        std::error_code ec;
+        auto path = fs::canonical(trim(*value), ec);
+        const bool workingDirectory = key == "Path";
+        if (!ec && (workingDirectory ? fs::is_directory(path, ec) : fs::is_regular_file(path, ec))) {
+            if (auto directory = optDirectoryFor(path, workingDirectory)) {
+                evidence.directories.insert(*directory);
+            }
+        }
+    }
+
+    struct stat homeStatus {};
+    if (::stat(ctx.home.c_str(), &homeStatus) == 0) {
+        std::error_code ec;
+        // 只采用启动器所属用户的进程，且实际可执行文件名必须匹配应用。
+        for (fs::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+            const auto pid = it->path().filename().string();
+            struct stat processStatus {};
+            if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos ||
+                ::stat(it->path().c_str(), &processStatus) != 0 || processStatus.st_uid != homeStatus.st_uid) {
+                continue;
+            }
+            std::error_code linkError;
+            const auto exe = it->path() / "exe";
+            const auto target = fs::read_symlink(exe, linkError);
+            if (!linkError && lexicallyInside(target, "/opt") &&
+                std::any_of(ids.begin(), ids.end(), [&target](const auto &id) {
+                    return !id.empty() && matchesOptProgram(target, id);
+                })) {
+                if (auto realFile = canonicalFile(target); realFile && lexicallyInside(*realFile, "/opt") &&
+                    fs::equivalent(*realFile, exe, linkError) && !linkError) {
+                    evidence.programs.insert(*realFile);
+                }
+            }
+        }
+    }
+    addProgramDirectories();
+    return evidence;
+}
+
+bool hasMountInOptDirectory(const fs::path &directory) {
+    std::ifstream mounts("/proc/self/mountinfo");
+    for (std::string line; std::getline(mounts, line);) {
+        const auto fields = split(line, ' ');
+        if (fields.size() < 6) {
+            return true;
+        }
+        std::string mount;
+        const auto &encoded = fields[4];
+        for (std::size_t i = 0; i < encoded.size(); ++i) {
+            if (encoded[i] == '\\' && i + 3 < encoded.size()) {
+                mount += static_cast<char>((encoded[i + 1] - '0') * 64 +
+                                           (encoded[i + 2] - '0') * 8 + encoded[i + 3] - '0');
+                i += 3;
+            } else {
+                mount += encoded[i];
+            }
+        }
+        if (lexicallyUnderOrEqual(mount, directory)) {
+            return true;
+        }
+    }
+    return !mounts.eof();
+}
+
+bool isUnownedOptTree(const std::vector<fs::path> &paths) {
+    if (commandExists("pacman")) {
+        // 批量查询，避免每个文件都重新打开 pacman 数据库。
+        for (std::size_t begin = 0; begin < paths.size(); begin += 64) {
+            std::vector<std::string> command = {"/usr/bin/env", "LC_ALL=C", "pacman", "-Qqo", "--"};
+            std::set<std::string> expected;
+            for (std::size_t i = begin; i < std::min(begin + 64, paths.size()); ++i) {
+                command.push_back(paths[i].string());
+                expected.insert("error: No package owns " + paths[i].string());
+            }
+            auto result = runCapture(command, 512 * 1024);
+            for (const auto &line : split(result.output, '\n')) {
+                if (expected.erase(line) == 0) {
+                    return false;
+                }
+            }
+            const auto failures = static_cast<int>(command.size() - 5);
+            if ((result.exitCode != 1 && result.exitCode != failures) || !expected.empty()) {
+                return false;
+            }
+        }
+    }
+    if (commandExists("dpkg-query") || commandExists("rpm") || commandExists("xbps-query") ||
+        commandExists("apk") || commandExists("eopkg")) {
+        for (const auto &path : paths) {
+            if (nativeOwnerForPath(path, false)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+struct OptDirectoryCheck {
+    std::optional<fs::path> program;
+    bool safe = false;
+    bool blockedByOwnership = false;
+};
+
+OptDirectoryCheck checkOptDirectory(const PlanContext &ctx, const OptEvidence &evidence, const fs::path &directory) {
+    OptDirectoryCheck check;
+    std::error_code ec;
+    if (evidence.directories.size() != 1 || evidence.directories.count(directory) != 1 ||
+        fs::canonical(directory, ec) != directory || !fs::is_directory(directory, ec) ||
+        hasMountInOptDirectory(directory) ||
+        std::any_of(evidence.programs.begin(), evidence.programs.end(), [&](const auto &program) {
+            return !lexicallyInside(program, directory) || extensionEquals(program, ".appimage");
+        })) {
+        return check;
+    }
+    const auto id = optName(directory);
+    const auto ids = optIdentities(ctx);
+    if (id.empty() || (std::find(ids.begin(), ids.end(), id) == ids.end() &&
+        std::none_of(evidence.programs.begin(), evidence.programs.end(), [&](const auto &program) {
+            return optName(program) == id;
+        }))) {
+        return check;
+    }
+
+    const auto belongsToApp = [&](const fs::path &path) {
+        return matchesOptProgram(path, id) || (evidence.programs.size() == 1 && evidence.programs.count(path));
+    };
+    std::vector<fs::path> paths = {directory};
+    bool multipleApps = false;
+    constexpr auto execBits = fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
+    for (fs::recursive_directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto &path = it->path();
+        const auto status = it->symlink_status(ec);
+        if (ec || (!fs::is_regular_file(status) && !fs::is_directory(status) && !fs::is_symlink(status))) {
+            return OptDirectoryCheck{};
+        }
+        paths.push_back(path);
+        if (fs::is_directory(status)) {
+            continue;
+        }
+        const auto name = lowerAscii(path.filename().string());
+        if (extensionEquals(path, ".desktop")) {
+            auto desktop = canonicalFile(path);
+            if (!desktop || !lexicallyInside(*desktop, directory)) {
+                multipleApps = true;
+                continue;
+            }
+            try {
+                auto entry = readLines(*desktop);
+                const auto launch = launchInfo(entry, &ctx.pathEnv);
+                const auto file = launch ? applicationFile(*launch) : std::nullopt;
+                std::set<fs::path> programs;
+                std::set<fs::path> visiting;
+                if (file) {
+                    traceOptPrograms(*file, programs, visiting);
+                }
+                const auto command = launch && !launch->sharedProgram ? optName(launch->command.front()) : "";
+                if (!programs.empty()) {
+                    multipleApps |= std::any_of(programs.begin(), programs.end(), [&](const auto &program) {
+                        return !lexicallyInside(program, directory) || !belongsToApp(program);
+                    });
+                } else {
+                    multipleApps |= command != id || (file && canonicalFile(*file).has_value());
+                }
+            } catch (const std::exception &) {
+                multipleApps = true;
+            }
+            continue;
+        }
+        if (extensionEquals(path, ".appimage")) {
+            multipleApps = true;
+            continue;
+        }
+        if (fs::is_symlink(status)) {
+            const auto linkTarget = canonicalFile(path);
+            if (linkTarget && ::access(linkTarget->c_str(), X_OK) == 0 &&
+                (!lexicallyInside(*linkTarget, directory) || !matchesOptProgram(path, id))) {
+                multipleApps = true;
+            }
+            continue;
+        }
+        if ((status.permissions() & execBits) == fs::perms::none && !evidence.programs.count(path)) {
+            continue;
+        }
+        if (belongsToApp(path)) {
+            if (!check.program || (optName(path) == id && optName(*check.program) != id)) {
+                check.program = path;
+            }
+        } else if (!endsWith(name, ".so") && name.find(".so.") == std::string::npos &&
+                   !endsWith(name, ".dll")) {
+            multipleApps = true;
+        }
+    }
+    if (ec) {
+        return OptDirectoryCheck{};
+    }
+    check.blockedByOwnership = !isUnownedOptTree(paths);
+    check.safe = check.program.has_value() && !multipleApps && !check.blockedByOwnership;
+    return check;
 }
 
 void addDesktopTargets(std::vector<RemovalTarget> &targets, const PlanContext &ctx) {
@@ -890,8 +1278,8 @@ void addNamedIconTargets(std::vector<RemovalTarget> &targets,
         return;
     }
 
-    // Only hicolor and pixmaps hold per-application icons; other themes are
-    // icon packs whose files merely share the application's icon name.
+    // 只有 hicolor 和 pixmaps 存放各应用自带的图标。
+    // 其他主题属于图标包，其中的文件只是与应用图标同名。
     std::vector<fs::path> roots = {
         ownerDataHome / "icons/hicolor",
         ownerDataHome / "pixmaps",
@@ -901,7 +1289,7 @@ void addNamedIconTargets(std::vector<RemovalTarget> &targets,
         "/usr/share/pixmaps",
         "/usr/local/share/icons/hicolor",
         "/usr/local/share/pixmaps"};
-    // Icon names may carry an extension (Icon=foo.png).
+    // 图标名称可以包含扩展名，例如 Icon=foo.png。
     std::string wanted = identityToken(hasIconExtension(iconPath) ? iconPath.stem().string() : iconName);
 
     std::vector<std::string> seenRoots;
@@ -968,30 +1356,48 @@ bool targetNeedsRoot(const RemovalTarget &target, const fs::path &ownerHome, con
     return true;
 }
 
-static std::optional<std::vector<std::string>> removalCommandForTargets(const std::vector<RemovalTarget> &targets) {
+static std::vector<std::string> fileRemovalShell(const std::string &mode) {
+    return {"/bin/bash", "-p", "-c", kRemoveFilesScript, "guarded-removal", mode};
+}
+
+static std::optional<std::vector<std::string>> removalSnapshot(const std::vector<RemovalTarget> &targets) {
     if (targets.empty()) {
         return std::nullopt;
     }
-
-    std::optional<fs::path> binary = selfPath();
-    if (!binary) {
-        if (auto found = findExecutable(kProgramName)) {
-            binary = fs::path(*found);
-        }
-    }
-    if (!binary) {
-        return std::nullopt;
-    }
-
-    fs::path ownerHome = homeDir();
-    fs::path ownerDataHome = dataHome();
-    std::vector<std::string> command = {
-        binary->string(), "--remove-paths", ownerHome.string(), ownerDataHome.string()};
-    bool needsRoot = false;
+    auto command = fileRemovalShell("snapshot");
     for (const auto &target : targets) {
-        needsRoot = needsRoot || targetNeedsRoot(target, ownerHome, ownerDataHome);
         command.push_back(target.kind);
         command.push_back(target.path);
+    }
+    const auto result = runCapture(command);
+    if (result.exitCode != 0) {
+        return std::nullopt;
+    }
+    auto digests = split(result.output, '\n');
+    if (digests.size() != targets.size() ||
+        std::any_of(digests.begin(), digests.end(), [](const auto &digest) {
+            return digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos;
+        })) {
+        return std::nullopt;
+    }
+    return digests;
+}
+
+static std::optional<std::vector<std::string>> removalCommandForTargets(
+    const PlanContext &ctx, const std::vector<RemovalTarget> &targets,
+    const std::vector<std::string> *beforeCheck = nullptr) {
+    const auto snapshot = removalSnapshot(targets);
+    if (!snapshot || (beforeCheck && *snapshot != *beforeCheck)) {
+        return std::nullopt;
+    }
+    auto command = fileRemovalShell("remove");
+    bool needsRoot = false;
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        const auto &target = targets[i];
+        needsRoot = needsRoot || targetNeedsRoot(target, ctx.home, ctx.dataHome);
+        command.push_back(target.kind);
+        command.push_back(target.path);
+        command.push_back((*snapshot)[i]);
     }
 
     if (needsRoot) {
@@ -1034,7 +1440,7 @@ std::optional<RemovalPlan> fileRemovalPlan(const PlanContext &ctx,
         }
     }
 
-    auto command = removalCommandForTargets(targets);
+    auto command = removalCommandForTargets(ctx, targets);
     if (!command) {
         return std::nullopt;
     }
@@ -1044,7 +1450,7 @@ std::optional<RemovalPlan> fileRemovalPlan(const PlanContext &ctx,
 }
 
 // ---------------------------------------------------------------------------
-// Plans
+// 卸载方案
 // ---------------------------------------------------------------------------
 
 struct FlatpakTarget {
@@ -1117,7 +1523,7 @@ std::optional<FlatpakRun> parseFlatpakRun(const std::vector<std::string> &comman
         if (!run && arg == "run") {
             run = true;
         } else if (run && (endOfOptions || !startsWith(arg, "-"))) {
-            // Remaining tokens are app arguments, including file-forwarding markers.
+            // 余下的词元是应用参数，其中可能包含文件转发标记。
             if (parseFlatpakRef(target, arg)) {
                 return FlatpakRun{std::move(target), i};
             }
@@ -1211,7 +1617,7 @@ std::optional<RemovalPlan> planForFlatpakSteamShortcut(const PlanContext &ctx, s
             }
         }
     }
-    // Keep the Flatpak invocation through the app ref and replace the original game arguments.
+    // 保留 Flatpak 命令中截至应用引用的部分，替换原有的游戏参数。
     command.insert(command.end(), launch.command.begin(),
                    launch.command.begin() + static_cast<std::ptrdiff_t>(refIndex + 1));
     return steamHandoffPlan(ctx, gameId, std::move(command));
@@ -1368,7 +1774,7 @@ std::optional<RemovalPlan> planForFlatpak(const PlanContext &ctx) {
     if (!binary) {
         return blocked("找不到 Flatpak 命令，无法核对安装记录。");
     }
-    // With stdout captured, Flatpak emits tab-separated, unshortened columns.
+    // 捕获标准输出时，Flatpak 输出以制表符分隔的完整列值。
     constexpr std::size_t maxListSize = 1024 * 1024;
     auto result = runCapture({*binary, "list", "--app", "--columns=application,arch,branch,installation"},
                              maxListSize);
@@ -1494,43 +1900,11 @@ bool launcherMatchesFile(const fs::path &desktop, const fs::path &file) {
     }
 }
 
-std::optional<RemovalPlan> planForNativePackage(const PlanContext &ctx) {
-    std::vector<fs::path> candidates = {ctx.desktopPath, canonicalNormal(ctx.desktopPath), ctx.sourcePath};
-
-    std::error_code ec;
-    if (auto file = ctx.launch ? applicationFile(*ctx.launch) : std::nullopt;
-        file && fs::is_regular_file(*file, ec)) {
-        candidates.push_back(*file);
-        candidates.push_back(canonicalNormal(*file));
-        if (isUnderPath(ctx.desktopPath, localApplicationsDir())) {
-            for (const auto &root : applicationRoots()) {
-                auto desktop = root / ctx.desktopPath.filename();
-                if (desktop != ctx.desktopPath && launcherMatchesFile(desktop, *file)) {
-                    candidates.push_back(desktop);
-                }
-            }
-        }
-    }
-
-    std::optional<std::pair<std::string, std::string>> owner;
-    std::vector<fs::path> checked;
-    for (const auto &candidate : candidates) {
-        if (std::find(checked.begin(), checked.end(), candidate) != checked.end()) {
-            continue;
-        }
-        checked.push_back(candidate);
-        owner = nativeOwnerForPath(candidate);
-        if (owner) {
-            break;
-        }
-    }
-    if (!owner) {
-        return std::nullopt;
-    }
-
+std::optional<RemovalPlan> nativePackagePlan(const PlanContext &ctx,
+                                             const std::pair<std::string, std::string> &owner) {
     std::vector<std::string> removeCommand;
-    std::string manager = owner->first;
-    std::string package = owner->second;
+    std::string manager = owner.first;
+    const auto &package = owner.second;
 
     if (manager == "pacman") {
         removeCommand = withAdminPrivileges({"pacman", "-R", package});
@@ -1557,7 +1931,44 @@ std::optional<RemovalPlan> planForNativePackage(const PlanContext &ctx) {
     if (removeCommand.empty()) {
         return std::nullopt;
     }
-    return RemovalPlan{ctx.displayName, manager, package, removeCommand, {}, {}};
+    return RemovalPlan{ctx.displayName, manager, package, std::move(removeCommand), {}, {}};
+}
+
+std::optional<RemovalPlan> planForNativePackage(const PlanContext &ctx, const OptEvidence &opt) {
+    std::vector<fs::path> candidates = {ctx.desktopPath, canonicalNormal(ctx.desktopPath), ctx.sourcePath};
+    if (opt.programs.size() == 1 && opt.directories.size() <= 1) {
+        candidates.push_back(*opt.programs.begin());
+    }
+
+    std::error_code ec;
+    if (auto file = ctx.launch ? applicationFile(*ctx.launch) : std::nullopt;
+        file && fs::is_regular_file(*file, ec)) {
+        const auto canonical = canonicalNormal(*file);
+        if (!opt.fromExec || opt.programs.count(canonical)) {
+            candidates.push_back(*file);
+            candidates.push_back(canonical);
+        }
+        if (isUnderPath(ctx.desktopPath, localApplicationsDir())) {
+            for (const auto &root : applicationRoots()) {
+                auto desktop = root / ctx.desktopPath.filename();
+                if (desktop != ctx.desktopPath && launcherMatchesFile(desktop, *file)) {
+                    candidates.push_back(desktop);
+                }
+            }
+        }
+    }
+
+    std::vector<fs::path> checked;
+    for (const auto &candidate : candidates) {
+        if (std::find(checked.begin(), checked.end(), candidate) != checked.end()) {
+            continue;
+        }
+        checked.push_back(candidate);
+        if (auto owner = nativeOwnerForPath(candidate)) {
+            return nativePackagePlan(ctx, *owner);
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<RemovalPlan> planForWine(const PlanContext &ctx) {
@@ -1606,16 +2017,19 @@ std::optional<RemovalPlan> planForAppFile(const PlanContext &ctx, const fs::path
     return std::nullopt;
 }
 
-std::optional<RemovalPlan> removalPlanForDesktop(const fs::path &desktopPath) {
+PlanContext desktopContext(const fs::path &desktopPath, const fs::path &home, const fs::path &data,
+                           const std::string *pathEnv = nullptr) {
     PlanContext ctx;
     ctx.lines = readLines(desktopPath);
     ctx.desktopPath = desktopPath;
     ctx.displayName = localizedName(ctx.lines);
-    ctx.home = homeDir();
-    ctx.dataHome = dataHome();
+    ctx.home = home;
+    ctx.dataHome = data;
+    const char *environmentPath = std::getenv("PATH");
+    ctx.pathEnv = pathEnv ? *pathEnv : environmentPath && *environmentPath ? environmentPath :
+        "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin";
     ctx.sourcePath = desktopPath;
-    ctx.launch = launchInfo(ctx.lines);
-    auto file = ctx.launch ? applicationFile(*ctx.launch) : std::nullopt;
+    ctx.launch = launchInfo(ctx.lines, pathEnv);
     if (auto source = getKey(ctx.lines, "Desktop Entry", kSourceKey);
         source && desktopBool(ctx.lines, kGeneratedKey)) {
         fs::path path = trim(*source);
@@ -1626,11 +2040,16 @@ std::optional<RemovalPlan> removalPlanForDesktop(const fs::path &desktopPath) {
                     ctx.sourcePath = path;
                 }
             } catch (const std::exception &) {
-                // A stale legacy source must not block removal of this launcher.
+                // 旧版来源文件即使已经失效，也不能阻止删除这个启动器。
             }
         }
     }
+    return ctx;
+}
 
+std::optional<RemovalPlan> removalPlanForDesktop(const fs::path &desktopPath) {
+    auto ctx = desktopContext(desktopPath, homeDir(), dataHome());
+    auto file = ctx.launch ? applicationFile(*ctx.launch) : std::nullopt;
     if (auto plan = planForFlatpak(ctx)) {
         return plan;
     }
@@ -1640,7 +2059,8 @@ std::optional<RemovalPlan> removalPlanForDesktop(const fs::path &desktopPath) {
     if (auto plan = planForSteam(ctx)) {
         return plan;
     }
-    if (auto plan = planForNativePackage(ctx)) {
+    const auto opt = optEvidence(ctx, file);
+    if (auto plan = planForNativePackage(ctx, opt)) {
         return plan;
     }
     if (ctx.launch && ctx.launch->webApp) {
@@ -1649,6 +2069,32 @@ std::optional<RemovalPlan> removalPlanForDesktop(const fs::path &desktopPath) {
     }
     if (auto plan = planForWine(ctx)) {
         return plan;
+    }
+    if (opt.directories.size() == 1) {
+        const auto &directory = *opt.directories.begin();
+        std::vector<RemovalTarget> targets = {{"app-dir", directory.string()}};
+        const auto beforeCheck = removalSnapshot(targets);
+        const auto check = checkOptDirectory(ctx, opt, directory);
+        if (check.program && !opt.programs.count(*check.program)) {
+            if (auto owner = nativeOwnerForPath(*check.program)) {
+                return nativePackagePlan(ctx, *owner);
+            }
+        }
+        if (check.safe && beforeCheck) {
+            if (auto command = removalCommandForTargets(ctx, targets, &*beforeCheck)) {
+                return RemovalPlan{ctx.displayName, "未知来源", directory.string(), std::move(*command),
+                                   std::move(targets), "删除 /opt 下的独立应用安装目录。"};
+            }
+        }
+        if (check.blockedByOwnership) {
+            return fileRemovalPlan(ctx, "仅清理启动器", std::nullopt, "", false,
+                                   "无法确认整个安装目录未被系统包占用，只清理启动器。");
+        }
+    }
+    if (opt.fromExec && opt.programs.size() == 1 && opt.directories.size() <= 1) {
+        file = *opt.programs.begin();
+    } else if (!opt.programs.empty() || !opt.directories.empty()) {
+        file.reset();
     }
     if (file) {
         if (auto plan = planForPipx(ctx, *file)) {
@@ -1669,7 +2115,7 @@ std::optional<RemovalPlan> removalPlanForDesktop(const fs::path &desktopPath) {
 }
 
 // ---------------------------------------------------------------------------
-// Privileged removal
+// 以提升后的权限执行删除
 // ---------------------------------------------------------------------------
 
 bool isSafeRemovalTarget(const std::string &kind,
@@ -1698,8 +2144,63 @@ bool isSafeRemovalTarget(const std::string &kind,
     return safe;
 }
 
+int removeOptDirectory(const fs::path &directory, const fs::path &desktop, const std::string &pathEnv,
+                       const fs::path &ownerHome, const fs::path &ownerDataHome) {
+    const auto refuse = [&] {
+        std::cerr << "refusing unsafe app-dir path: " << directory.string() << '\n';
+        return 65;
+    };
+    struct stat before {};
+    if (optDirectoryFor(directory, true) != directory || !desktop.is_absolute() ||
+        !extensionEquals(desktop, ".desktop") || !canonicalFile(desktop) ||
+        ::lstat(directory.c_str(), &before) != 0 || !S_ISDIR(before.st_mode)) {
+        return refuse();
+    }
+
+    const auto ctx = desktopContext(desktop, ownerHome, ownerDataHome, &pathEnv);
+    const auto file = ctx.launch ? applicationFile(*ctx.launch) : std::nullopt;
+    if ((ctx.launch && ctx.launch->webApp) || !checkOptDirectory(ctx, optEvidence(ctx, file), directory).safe) {
+        return refuse();
+    }
+
+    // 固定父目录，防止厂商目录在校验后被替换成指向其他位置的链接。
+    const int flags = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    const int opt = ::open("/opt", flags);
+    if (opt < 0) {
+        return refuse();
+    }
+    const auto parent = directory.parent_path();
+    const int parentFd = parent == "/opt" ? opt : ::openat(opt, parent.filename().c_str(), flags);
+    if (parentFd < 0) {
+        ::close(opt);
+        return refuse();
+    }
+    const auto pinnedParent = fs::path("/proc/self/fd") / std::to_string(parentFd);
+    const auto name = directory.filename();
+    struct stat after {};
+    std::error_code ec;
+    const bool sameDirectory = fs::read_symlink(pinnedParent, ec) == parent &&
+        ::fstatat(parentFd, name.c_str(), &after, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISDIR(after.st_mode) && after.st_dev == before.st_dev && after.st_ino == before.st_ino;
+    if (sameDirectory) {
+        fs::remove_all(pinnedParent / name, ec);
+    }
+    if (parentFd != opt) {
+        ::close(parentFd);
+    }
+    ::close(opt);
+    if (!sameDirectory) {
+        return refuse();
+    }
+    if (ec) {
+        std::cerr << "cannot remove " << directory.string() << ": " << ec.message() << '\n';
+        return 1;
+    }
+    return 0;
+}
+
 int removePlannedPaths(int argc, char **argv) {
-    if (argc < 6 || ((argc - 4) % 2) != 0) {
+    if (argc < 6) {
         std::cerr << "invalid --remove-paths arguments\n";
         return 64;
     }
@@ -1708,6 +2209,13 @@ int removePlannedPaths(int argc, char **argv) {
     fs::path ownerDataHome = fs::path(argv[3]).lexically_normal();
     if (!ownerHome.is_absolute() || !ownerDataHome.is_absolute()) {
         std::cerr << "owner paths must be absolute\n";
+        return 64;
+    }
+    if (std::string(argv[4]) == "--opt-desktop" && argc == 9 && std::string(argv[7]) == "app-dir") {
+        return removeOptDirectory(fs::path(argv[8]).lexically_normal(), argv[5], argv[6], ownerHome, ownerDataHome);
+    }
+    if (((argc - 4) % 2) != 0) {
+        std::cerr << "invalid --remove-paths arguments\n";
         return 64;
     }
 
@@ -1732,8 +2240,7 @@ int removePlannedPaths(int argc, char **argv) {
         targets.push_back(std::move(target));
     }
 
-    // Validate every link while all destinations still exist. Removing one link
-    // may break another link in the same chain.
+    // 趁所有目标仍然存在时逐一验证链接。删除一个链接可能使同一链条中的另一个链接失效。
     for (const auto &target : targets) {
         if (target.kind != "command-link") {
             continue;
@@ -1770,4 +2277,4 @@ int removePlannedPaths(int argc, char **argv) {
     return 0;
 }
 
-} // namespace kde_uninstall
+} // kde_uninstall 命名空间结束

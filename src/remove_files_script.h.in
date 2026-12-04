@@ -1,0 +1,3 @@
+#pragma once
+
+inline constexpr const char *kRemoveFilesScript = R"bash(@REMOVE_FILES_SCRIPT@)bash";

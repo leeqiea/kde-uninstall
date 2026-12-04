@@ -16,4 +16,4 @@ CommandResult runCapture(const std::vector<std::string> &args,
                          bool mergeStderr = true);
 int runNoCapture(const std::vector<std::string> &args);
 
-} // namespace kde_uninstall
+}

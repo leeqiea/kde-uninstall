@@ -67,4 +67,4 @@ std::string currentLocaleName() {
     return {};
 }
 
-} // namespace kde_uninstall
+} // kde_uninstall 命名空间结束

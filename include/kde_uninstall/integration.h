@@ -12,4 +12,4 @@ int showDesktopUninstallCommand(const std::filesystem::path &desktopPath, Comman
 PatchStats installIntegration(bool gnomeOnly = false);
 PatchStats restoreIntegration();
 
-} // namespace kde_uninstall
+}

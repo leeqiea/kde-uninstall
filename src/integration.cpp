@@ -82,7 +82,7 @@ void removeGnomeExtension(PatchStats &stats) {
     fs::remove(dir, error);
 }
 
-} // namespace
+} // 匿名命名空间结束
 
 fs::path kickerActionProviderPath() {
     return kickerActionsDir() / kKickerActionProviderFile;
@@ -186,7 +186,7 @@ int showDesktopUninstallCommand(const fs::path &desktopPath, CommandOutput outpu
     case CommandOutput::Desktop:
         return confirmDesktopRemoval(std::move(*plan));
     case CommandOutput::GnomeShell:
-        showShellRemovalCommand(formatRemovalCommand(*plan), plan->note);
+        showShellRemovalCommand(*plan);
         break;
     case CommandOutput::Terminal:
         std::cout << formatRemovalCommand(*plan) << '\n';
@@ -295,4 +295,4 @@ PatchStats restoreIntegration() {
     return stats;
 }
 
-} // namespace kde_uninstall
+} // kde_uninstall 命名空间结束
