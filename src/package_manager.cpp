@@ -5,7 +5,6 @@
 #include "kde_uninstall/desktop_file.h"
 #include "kde_uninstall/paths.h"
 #include "kde_uninstall/string_utils.h"
-#include "remove_files_script.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1356,48 +1355,35 @@ bool targetNeedsRoot(const RemovalTarget &target, const fs::path &ownerHome, con
     return true;
 }
 
-static std::vector<std::string> fileRemovalShell(const std::string &mode) {
-    return {"/bin/bash", "-p", "-c", kRemoveFilesScript, "guarded-removal", mode};
-}
-
-static std::optional<std::vector<std::string>> removalSnapshot(const std::vector<RemovalTarget> &targets) {
+static std::optional<std::vector<std::string>> removalCommandForTargets(
+    const PlanContext &ctx, const std::vector<RemovalTarget> &targets) {
     if (targets.empty()) {
         return std::nullopt;
     }
-    auto command = fileRemovalShell("snapshot");
-    for (const auto &target : targets) {
-        command.push_back(target.kind);
-        command.push_back(target.path);
-    }
-    const auto result = runCapture(command);
-    if (result.exitCode != 0) {
-        return std::nullopt;
-    }
-    auto digests = split(result.output, '\n');
-    if (digests.size() != targets.size() ||
-        std::any_of(digests.begin(), digests.end(), [](const auto &digest) {
-            return digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos;
-        })) {
-        return std::nullopt;
-    }
-    return digests;
-}
 
-static std::optional<std::vector<std::string>> removalCommandForTargets(
-    const PlanContext &ctx, const std::vector<RemovalTarget> &targets,
-    const std::vector<std::string> *beforeCheck = nullptr) {
-    const auto snapshot = removalSnapshot(targets);
-    if (!snapshot || (beforeCheck && *snapshot != *beforeCheck)) {
+    auto binary = selfPath();
+    if (!binary) {
+        if (auto found = findExecutable(kProgramName)) {
+            binary = fs::path(*found);
+        }
+    }
+    if (!binary) {
         return std::nullopt;
     }
-    auto command = fileRemovalShell("remove");
+
+    std::vector<std::string> command = {
+        binary->string(), "--remove-paths", ctx.home.string(), ctx.dataHome.string()};
+    if (targets.size() == 1 && targets.front().kind == "app-dir") {
+        command.push_back("--opt-desktop");
+        command.push_back(fs::absolute(ctx.desktopPath).string());
+        command.push_back(ctx.pathEnv);
+    }
+
     bool needsRoot = false;
-    for (std::size_t i = 0; i < targets.size(); ++i) {
-        const auto &target = targets[i];
+    for (const auto &target : targets) {
         needsRoot = needsRoot || targetNeedsRoot(target, ctx.home, ctx.dataHome);
         command.push_back(target.kind);
         command.push_back(target.path);
-        command.push_back((*snapshot)[i]);
     }
 
     if (needsRoot) {
@@ -2072,16 +2058,15 @@ std::optional<RemovalPlan> removalPlanForDesktop(const fs::path &desktopPath) {
     }
     if (opt.directories.size() == 1) {
         const auto &directory = *opt.directories.begin();
-        std::vector<RemovalTarget> targets = {{"app-dir", directory.string()}};
-        const auto beforeCheck = removalSnapshot(targets);
         const auto check = checkOptDirectory(ctx, opt, directory);
         if (check.program && !opt.programs.count(*check.program)) {
             if (auto owner = nativeOwnerForPath(*check.program)) {
                 return nativePackagePlan(ctx, *owner);
             }
         }
-        if (check.safe && beforeCheck) {
-            if (auto command = removalCommandForTargets(ctx, targets, &*beforeCheck)) {
+        if (check.safe) {
+            std::vector<RemovalTarget> targets = {{"app-dir", directory.string()}};
+            if (auto command = removalCommandForTargets(ctx, targets)) {
                 return RemovalPlan{ctx.displayName, "未知来源", directory.string(), std::move(*command),
                                    std::move(targets), "删除 /opt 下的独立应用安装目录。"};
             }

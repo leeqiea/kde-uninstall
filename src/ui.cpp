@@ -99,12 +99,12 @@ QColor windowTextBlend(const QPalette &palette, qreal amount) {
                             background.blueF()  * (1 - amount) + foreground.blueF()  * amount);
 }
 
-QTextEdit *commandPreview(const QString &command, const QPalette &palette) {
+QTextEdit *removalPreview(const QString &text, const QString &label, const QPalette &palette) {
     auto *preview = new QTextEdit;
     preview->setReadOnly(true);
     preview->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     preview->setFocusPolicy(Qt::ClickFocus);
-    preview->setAccessibleName(QStringLiteral("将执行的命令"));
+    preview->setAccessibleName(label);
     preview->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     preview->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     preview->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -118,7 +118,7 @@ QTextEdit *commandPreview(const QString &command, const QPalette &palette) {
                      preview, [preview](const QSizeF &size) {
                          preview->setFixedHeight(std::clamp(qCeil(size.height()), 30, 152));
                      });
-    preview->setPlainText(command);
+    preview->setPlainText(text);
     return preview;
 }
 
@@ -260,14 +260,15 @@ int confirmDesktopRemoval(RemovalPlan plan) {
         content->addWidget(label);
     };
     addDetail(QStringLiteral("来源：%1").arg(fromUtf8(plan.manager)));
-    if (!plan.removalTargets.empty()) {
-        addDetail(QStringLiteral("目标：%1").arg(fromUtf8(removalTargetPreview(plan))));
-    } else if (!plan.packageName.empty()) {
+    if (plan.removalTargets.empty() && !plan.packageName.empty()) {
         addDetail(QStringLiteral("软件包：%1").arg(fromUtf8(plan.packageName)));
     }
     content->addSpacing(8);
-    addDetail(QStringLiteral("将执行"));
-    content->addWidget(commandPreview(fromUtf8(command), dialog.palette()));
+    const bool targetsOnly = !plan.removalTargets.empty();
+    const auto previewLabel = targetsOnly ? QStringLiteral("将校验并删除") : QStringLiteral("将执行");
+    addDetail(previewLabel);
+    const auto previewText = targetsOnly ? removalTargetPreview(plan) : command;
+    content->addWidget(removalPreview(fromUtf8(previewText), previewLabel, dialog.palette()));
     if (!plan.note.empty()) {
         addDetail(fromUtf8(plan.note));
     }

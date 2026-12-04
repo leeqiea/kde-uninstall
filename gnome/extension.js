@@ -54,8 +54,9 @@ function createDialog(preview, note, fileRemoval) {
 }
 
 async function executeRemoval(command) {
-    let args = ['/bin/bash', '-p', '-c', command];
-    if (command.startsWith('sudo ')) {
+    const [, commandArgs] = GLib.shell_parse_argv(command);
+    let args = commandArgs;
+    if (args[0] === 'sudo') {
         const gnomeTerminal = GLib.find_program_in_path('gnome-terminal');
         const terminal = GLib.find_program_in_path('x-terminal-emulator');
         if (gnomeTerminal)

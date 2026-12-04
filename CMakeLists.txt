@@ -11,13 +11,10 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/gnome/extension.js"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gnome/metadata.json"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/remove_files.sh")
+    "${CMAKE_CURRENT_SOURCE_DIR}/gnome/metadata.json")
 file(READ gnome/extension.js GNOME_EXTENSION_JS)
 file(READ gnome/metadata.json GNOME_METADATA)
 configure_file(gnome/extension_assets.h.in gnome_extension_assets.h @ONLY)
-file(READ src/remove_files.sh REMOVE_FILES_SCRIPT)
-configure_file(src/remove_files_script.h.in remove_files_script.h @ONLY)
 
 set(REMOVAL_SOURCES
         src/command.cpp
@@ -50,7 +47,7 @@ install(TARGETS kde-uninstall RUNTIME DESTINATION bin)
 include(CTest)
 if(BUILD_TESTING)
     add_executable(removal-tests tests/removal_tests.cpp ${REMOVAL_SOURCES})
-    target_include_directories(removal-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_BINARY_DIR})
+    target_include_directories(removal-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(removal-tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()

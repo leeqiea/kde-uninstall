@@ -159,9 +159,6 @@ void optTests() {
     require(std::getenv("KDE_UNINSTALL_TEST_SANDBOX") && ::geteuid() == 0,
             "opt tests require the CTest bubblewrap sandbox");
     Fixture fixture;
-    write("/usr/local/bin/pacman", "#!/bin/sh\n"
-          "missing=0\nfor path do\ncase \"$path\" in\n-Qqo|--) continue;;\nesac\n"
-          "echo \"error: No package owns $path\" >&2; missing=$((missing+1));\ndone\nexit \"$missing\"\n", true);
     const fs::path root = "/opt/2026 测试软件";
     const auto executable = root / "runtime/start";
     write(executable, "#!/bin/sh\nexit 0\n", true);
@@ -288,8 +285,8 @@ void optBundleTests() {
             "guard accepted an application added after planning");
     fs::remove(other);
     const auto refreshedPlan = ku::removalPlanForDesktop(desktop);
-    require(refreshedPlan && refreshedPlan->command.front() == "/bin/bash" &&
-            hasTarget(*refreshedPlan, "app-dir", bundle), "standalone Bash bundle command not generated");
+    require(refreshedPlan && refreshedPlan->command.size() > 1 && refreshedPlan->command[1] == "--remove-paths" &&
+            hasTarget(*refreshedPlan, "app-dir", bundle), "guarded bundle command not generated");
 
     const auto pacman = fixture.tools / "pacman";
     write(pacman, "#!/bin/sh\n"
@@ -300,12 +297,8 @@ void optBundleTests() {
     mixed = ku::removalPlanForDesktop(desktop);
     require(mixed && hasTarget(*mixed, "desktop", desktop) && !hasTarget(*mixed, "app-dir", bundle),
             "package-owned descendant did not block direct removal");
-    const auto systemPacman = fs::path("/usr/local/bin/pacman");
-    fs::rename(systemPacman, systemPacman.parent_path() / "pacman-unowned");
-    fs::copy_file(pacman, systemPacman);
     require(removePlan(fixture, *refreshedPlan) != 0 && fs::exists(icon),
             "guard accepted a package file added after planning");
-    fs::rename(systemPacman.parent_path() / "pacman-unowned", systemPacman);
     write(pacman, "#!/bin/sh\nfor path do\ncase \"$path\" in\n*/bin/zed) echo fixture-package; exit 0;;\n"
           "esac\ndone\nexit 1\n", true);
     auto owned = ku::removalPlanForDesktop(desktop);
@@ -660,6 +653,9 @@ void launcherAttributionTests() {
 
 int main(int argc, char **argv) {
     try {
+        if (argc >= 6 && std::string(argv[1]) == "--remove-paths") {
+            return ku::removePlannedPaths(argc, argv);
+        }
         if (argc == 2 && std::string(argv[1]) == "--opt-sandbox") {
             optTests();
             optBundleTests();
