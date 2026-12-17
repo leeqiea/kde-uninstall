@@ -1,0 +1,25 @@
+# 构建产物
+/build/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+build.ninja
+compile_commands.json
+
+# 本地 IDE 文件
+.idea/
+.vscode/
+
+# 生成的二进制文件
+/main
+/kde-uninstall
+*.o
+*.so
+*.a
+
+# 运行时文件和本地文件
+*.log
+*.tmp
+.DS_Store

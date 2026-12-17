@@ -1,0 +1,4 @@
+#pragma once
+
+inline constexpr const char *kGnomeExtensionJs = R"gnome(@GNOME_EXTENSION_JS@)gnome";
+inline constexpr const char *kGnomeMetadata = R"gnome(@GNOME_METADATA@)gnome";
