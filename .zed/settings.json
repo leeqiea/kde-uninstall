@@ -1,0 +1,6 @@
+{
+  "languages": {
+    "C": { "language_servers": ["!sourcekit-lsp", "..."] },
+    "C++": { "language_servers": ["!sourcekit-lsp", "..."] }
+  }
+}

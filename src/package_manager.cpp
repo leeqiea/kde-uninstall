@@ -311,7 +311,7 @@ std::vector<std::string> withAdminPrivileges(std::vector<std::string> command) {
     if (::geteuid() == 0) {
         return command;
     }
-    command.insert(command.begin(), commandExists("pkexec") ? "pkexec" : "sudo");
+    command.insert(command.begin(), {"pkexec", "--disable-internal-agent"});
     return command;
 }
 
@@ -1815,10 +1815,11 @@ std::optional<RemovalPlan> snapPlan(const PlanContext &ctx, std::string snapName
         snapName.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos) {
         return std::nullopt;
     }
-    auto command = withAdminPrivileges({"snap", "remove", snapName});
-    auto snapshot = withAdminPrivileges({"snap", "save", snapName});
+    // 共用一次授权，快照失败时停止。包名只作为位置参数传递。
+    auto command = withAdminPrivileges({"/bin/sh", "-c", R"(snap save "$1" && snap remove "$1")",
+                                        "snap-uninstall", snapName});
     return RemovalPlan{ctx.displayName, "snap", snapName, std::move(command), {},
-                       "Snap 配置保存在手动快照中，重新安装后可用 snap restore 恢复。", std::move(snapshot)};
+                       "Snap 配置保存在手动快照中，重新安装后可用 snap restore 恢复。"};
 }
 
 std::optional<RemovalPlan> planForSnap(const PlanContext &ctx) {
@@ -1897,25 +1898,25 @@ std::optional<RemovalPlan> nativePackagePlan(const PlanContext &ctx,
     const auto &package = owner.second;
 
     if (manager == "pacman") {
-        removeCommand = withAdminPrivileges({"pacman", "-R", package});
+        removeCommand = withAdminPrivileges({"pacman", "-R", "--noconfirm", package});
     } else if (manager == "apt") {
-        removeCommand = withAdminPrivileges({"apt-get", "remove", "--no-purge", "--no-auto-remove", package});
+        removeCommand = withAdminPrivileges({"apt-get", "remove", "-y", "--no-purge", "--no-auto-remove", package});
     } else if (manager == "rpm") {
         if (commandExists("dnf")) {
             manager = "dnf";
-            removeCommand = withAdminPrivileges({"dnf", "remove", "--noautoremove", package});
+            removeCommand = withAdminPrivileges({"dnf", "remove", "-y", "--noautoremove", package});
         } else if (commandExists("zypper")) {
             manager = "zypper";
-            removeCommand = withAdminPrivileges({"zypper", "remove", package});
+            removeCommand = withAdminPrivileges({"zypper", "--non-interactive", "remove", package});
         } else {
             removeCommand = withAdminPrivileges({"rpm", "-e", package});
         }
     } else if (manager == "xbps") {
-        removeCommand = withAdminPrivileges({"xbps-remove", package});
+        removeCommand = withAdminPrivileges({"xbps-remove", "-y", package});
     } else if (manager == "apk") {
         removeCommand = withAdminPrivileges({"apk", "del", package});
     } else if (manager == "eopkg") {
-        removeCommand = withAdminPrivileges({"eopkg", "remove", package});
+        removeCommand = withAdminPrivileges({"eopkg", "remove", "-y", package});
     }
 
     if (removeCommand.empty()) {

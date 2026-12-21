@@ -34,7 +34,7 @@ void printHelp() {
               << "  kde-uninstall --install-gnome Install or refresh the GNOME Shell extension\n"
               << "  kde-uninstall --restore       Remove launcher action added by this tool\n"
               << "  kde-uninstall --uninstall-desktop <file.desktop>\n"
-              << "                                Confirm and uninstall an application from its launcher\n"
+              << "                                Uninstall an application from its launcher\n"
               << "  kde-uninstall --print-uninstall-command <file.desktop>\n"
               << "                                Print the uninstall command to stdout\n"
               << "  kde-uninstall --remove-paths <home> <data-home> <kind> <path>...\n"

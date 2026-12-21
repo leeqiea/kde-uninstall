@@ -6,8 +6,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core)
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/gnome/extension.js"
@@ -36,7 +36,7 @@ target_include_directories(kde-uninstall PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_BINARY_DIR}
 )
-target_link_libraries(kde-uninstall PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
+target_link_libraries(kde-uninstall PRIVATE Qt${QT_VERSION_MAJOR}::Core)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(kde-uninstall PRIVATE -Wall -Wextra -Wpedantic)
@@ -52,6 +52,9 @@ if(BUILD_TESTING)
         target_compile_options(removal-tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME removal-tests COMMAND removal-tests)
+    add_test(NAME desktop-removal-tests COMMAND /bin/sh
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_removal.sh" $<TARGET_FILE:kde-uninstall>)
+    set_tests_properties(desktop-removal-tests PROPERTIES TIMEOUT 15)
 
     # 在隔离的 /opt 中测试实际删除操作，避免影响已安装的应用。
     find_program(BWRAP_EXECUTABLE bwrap)

@@ -30,7 +30,6 @@ struct RemovalPlan {
     std::vector<std::string> command;
     std::vector<RemovalTarget> removalTargets;
     std::string note;
-    std::vector<std::string> preparationCommand{};
 };
 
 }

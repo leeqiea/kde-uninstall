@@ -184,7 +184,7 @@ int showDesktopUninstallCommand(const fs::path &desktopPath, CommandOutput outpu
 
     switch (output) {
     case CommandOutput::Desktop:
-        return confirmDesktopRemoval(std::move(*plan));
+        return runDesktopRemoval(*plan);
     case CommandOutput::GnomeShell:
         showShellRemovalCommand(*plan);
         break;
