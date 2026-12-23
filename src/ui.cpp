@@ -63,6 +63,30 @@ std::string removalTargetPreview(const RemovalPlan &plan) {
     return preview;
 }
 
+int confirmRemoval(const RemovalPlan &plan) {
+    std::string message = "确定要卸载“" + plan.displayName + "”吗？\n\n卸载方式：" + plan.manager;
+    if (!plan.removalTargets.empty()) {
+        message += "\n将删除以下内容：\n" + removalTargetPreview(plan);
+    } else {
+        message += "\n卸载目标：" + plan.packageName;
+    }
+    if (!plan.note.empty()) {
+        message += "\n\n" + plan.note;
+    }
+
+    if (commandExists("kdialog")) {
+        const auto body = QString::fromStdString(message).toHtmlEscaped().replace("\n", "<br>");
+        return QProcess::execute("kdialog", {"--title", "确认卸载", "--yes-label", "卸载",
+                                            "--no-label", "取消", "--warningyesno", "<qt>" + body + "</qt>"});
+    }
+    if (commandExists("zenity")) {
+        return QProcess::execute("zenity", {"--question", "--title=确认卸载", "--no-markup",
+                                           "--default-cancel", "--ok-label=卸载", "--cancel-label=取消",
+                                           "--text=" + QString::fromStdString(message)});
+    }
+    return -1;
+}
+
 QStringList processArguments(const std::vector<std::string> &command) {
     QStringList arguments;
     for (std::size_t index = 1; index < command.size(); ++index) {
@@ -106,6 +130,15 @@ std::string formatRemovalCommand(const RemovalPlan &plan) {
 }
 
 int runDesktopRemoval(const RemovalPlan &plan) {
+    const int confirmation = confirmRemoval(plan);
+    if (confirmation == 1) {
+        return 0;
+    }
+    if (confirmation != 0) {
+        showError("无法显示卸载确认框，已停止卸载。请检查 kdialog 或 zenity 是否可用。");
+        return 1;
+    }
+
     const bool privileged = plan.command.front() == "pkexec";
     if (privileged && !commandExists("pkexec")) {
         showError("找不到 pkexec，无法请求管理员权限。请安装 Polkit 并启用桌面认证代理。");

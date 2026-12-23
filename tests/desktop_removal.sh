@@ -25,7 +25,14 @@ stub snap 'echo "$*" >> "$LOG"; exit "${SNAP_STATUS:-0}"'
 for program in sudo konsole x-terminal-emulator gnome-terminal; do
     stub "$program" 'echo unexpected >> "$LOG"; exit 1'
 done
-stub kdialog 'echo error-dialog >> "$LOG"'
+stub kdialog '
+    case " $* " in
+        *" --warningyesno "*)
+            echo confirm >> "$LOG"
+            echo "$*" > "$LOG.prompt"
+            exit "${ANSWER:-0}" ;;
+        *) echo error-dialog >> "$LOG" ;;
+    esac'
 
 run() {
     : > "$LOG"
@@ -33,26 +40,56 @@ run() {
 }
 
 # Root skips Polkit. Only the stub package managers are reachable via PATH.
+ANSWER=1 run
+[ "$(/bin/cat "$LOG")" = confirm ]
+/bin/grep -Fq "Test" "$LOG.prompt"
+/bin/grep -Fq "卸载目标：sample" "$LOG.prompt"
+
 prefix=''
 if [ "$(/usr/bin/id -u)" != 0 ]; then
     prefix='auth
 '
     CANCEL=1 run
-    [ "$(/bin/cat "$LOG")" = auth ]
+    [ "$(/bin/cat "$LOG")" = "confirm
+auth" ]
 fi
 run
-[ "$(/bin/cat "$LOG")" = "${prefix}remove -y --no-purge --no-auto-remove sample" ]
+[ "$(/bin/cat "$LOG")" = "confirm
+${prefix}remove -y --no-purge --no-auto-remove sample" ]
 
 printf 'X-SnapInstanceName=sample\n' >> "$desktop"
 run
-[ "$(/bin/cat "$LOG")" = "${prefix}save sample
+[ "$(/bin/cat "$LOG")" = "confirm
+${prefix}save sample
 remove sample" ]
 if SNAP_STATUS=1 run 2>/dev/null; then exit 1; fi
-[ "$(/bin/cat "$LOG")" = "${prefix}save sample
+[ "$(/bin/cat "$LOG")" = "confirm
+${prefix}save sample
 error-dialog" ]
 
 if [ -n "$prefix" ]; then
     /bin/rm "$PATH/pkexec"
     if run 2>/dev/null; then exit 1; fi
-    [ "$(/bin/cat "$LOG")" = error-dialog ]
+    [ "$(/bin/cat "$LOG")" = "confirm
+error-dialog" ]
 fi
+
+# User-owned web app shortcuts need confirmation but no authentication.
+/bin/rm "$PATH/dpkg-query" "$PATH/kdialog"
+printf '[Desktop Entry]\nName=Web\nType=Application\nExec=chromium --app-id=abc\n' > "$desktop"
+if run 2>/dev/null; then exit 1; fi
+[ ! -s "$LOG" ]
+[ -f "$desktop" ]
+
+stub zenity '
+    [ "$1" = --question ] || exit 2
+    echo confirm >> "$LOG"
+    echo "$*" > "$LOG.prompt"
+    exit "${ANSWER:-0}"'
+ANSWER=1 run
+[ "$(/bin/cat "$LOG")" = confirm ]
+/bin/grep -Fq "$desktop" "$LOG.prompt"
+[ -f "$desktop" ]
+run
+[ "$(/bin/cat "$LOG")" = confirm ]
+[ ! -e "$desktop" ]
