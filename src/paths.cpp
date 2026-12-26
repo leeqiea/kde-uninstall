@@ -33,17 +33,11 @@ fs::path dataHome() {
     return homeDir() / ".local" / "share";
 }
 
-fs::path localApplicationsDir() {
-    return dataHome() / "applications";
-}
+fs::path localApplicationsDir() { return dataHome() / "applications"; }
 
-fs::path kickerActionsDir() {
-    return dataHome() / "plasma" / "kickeractions";
-}
+fs::path kickerActionsDir() { return dataHome() / "plasma" / "kickeractions"; }
 
-fs::path localBinDir() {
-    return homeDir() / ".local" / "bin";
-}
+fs::path localBinDir() { return homeDir() / ".local" / "bin"; }
 fs::path canonicalIfPossible(const fs::path &path) {
     std::error_code ec;
     auto canonical = fs::weakly_canonical(path, ec);
@@ -70,7 +64,8 @@ bool isUnderPath(const fs::path &path, const fs::path &root) {
 std::string desktopIdFor(const fs::path &root, const fs::path &desktopPath) {
     std::error_code ec;
     auto relative = fs::relative(desktopPath, root, ec);
-    std::string id = ec ? desktopPath.filename().string() : relative.generic_string();
+    std::string id =
+        ec ? desktopPath.filename().string() : relative.generic_string();
     std::replace(id.begin(), id.end(), '/', '-');
     return id;
 }
@@ -94,14 +89,17 @@ std::vector<fs::path> applicationRoots() {
     addRoot(roots, localApplicationsDir());
 
     const char *xdgDataDirs = std::getenv("XDG_DATA_DIRS");
-    std::string dirs = (xdgDataDirs && *xdgDataDirs) ? xdgDataDirs : "/usr/local/share:/usr/share";
+    std::string dirs = (xdgDataDirs && *xdgDataDirs)
+                           ? xdgDataDirs
+                           : "/usr/local/share:/usr/share";
     for (const auto &dir : split(dirs, ':')) {
         if (!dir.empty()) {
             addRoot(roots, fs::path(dir) / "applications");
         }
     }
 
-    addRoot(roots, dataHome() / "flatpak" / "exports" / "share" / "applications");
+    addRoot(roots,
+            dataHome() / "flatpak" / "exports" / "share" / "applications");
     addRoot(roots, fs::path("/var/lib/flatpak/exports/share/applications"));
     addRoot(roots, fs::path("/var/lib/snapd/desktop/applications"));
     return roots;
@@ -109,7 +107,8 @@ std::vector<fs::path> applicationRoots() {
 
 std::optional<fs::path> selfPath() {
     std::array<char, 4096> buffer{};
-    ssize_t length = ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
+    ssize_t length =
+        ::readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
     if (length <= 0) {
         return std::nullopt;
     }
@@ -132,25 +131,27 @@ fs::path installSelf(const char *name) {
 
     std::error_code ec;
     fs::permissions(target,
-                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec |
-                        fs::perms::group_read | fs::perms::group_exec |
-                        fs::perms::others_read | fs::perms::others_exec,
-                    fs::perm_options::replace,
-                    ec);
+                    fs::perms::owner_read | fs::perms::owner_write |
+                        fs::perms::owner_exec | fs::perms::group_read |
+                        fs::perms::group_exec | fs::perms::others_read |
+                        fs::perms::others_exec,
+                    fs::perm_options::replace, ec);
     if (ec) {
-        if (::chmod(target.c_str(), S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) != 0) {
-            throw std::runtime_error("cannot set executable permission on " + target.string() +
-                                     ": " + ec.message());
+        if (::chmod(target.c_str(),
+                    S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) != 0) {
+            throw std::runtime_error("cannot set executable permission on " +
+                                     target.string() + ": " + ec.message());
         }
     }
 
     if (::access(target.c_str(), X_OK) != 0) {
-        throw std::runtime_error(target.string() +
-                                 " is not executable after installation."
-                                 " The filesystem may be mounted with 'noexec' option.");
+        throw std::runtime_error(
+            target.string() +
+            " is not executable after installation."
+            " The filesystem may be mounted with 'noexec' option.");
     }
 
     return target;
 }
 
-} // kde_uninstall 命名空间结束
+} // namespace kde_uninstall
